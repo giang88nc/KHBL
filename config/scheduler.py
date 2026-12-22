@@ -74,6 +74,11 @@ def _job_pawn_in():
     call_command('reconcile_pawn_in', apply=True)
 
 
+def _job_don_check_gold():
+    # GĐ chốt 22/12/2026: CHECK GOLD chỉ giữ 3 ngày — xóa hẳn sổ món lấy khỏi tủ + mốc thẻ cũ hơn
+    call_command('don_check_gold', apply=True)
+
+
 def _job_sync_hist():
     # Đồng bộ KK → kho lịch sử PMV_KH2_HIST (incremental) — 09:00 & 21:00 (GĐ chốt 06/09/2026)
     call_command("sync_hist", sync=True)
@@ -107,6 +112,9 @@ def start():
                       max_instances=1, coalesce=True, misfire_grace_time=15)
     scheduler.add_job(_job_sync_money_flow_nhanh, IntervalTrigger(seconds=20), name="Đồng bộ sổ IN/OUT hôm nay 20 giây (MySQL)",
                       max_instances=1, coalesce=True, misfire_grace_time=20)
+    # 22:40 = sau giờ đóng cửa 21h và backup 21:30; máy bật muộn trong 6 giờ vẫn chạy bù
+    scheduler.add_job(_job_don_check_gold, CronTrigger(hour=22, minute=40), name="Dọn CHECK GOLD cũ hơn 3 ngày 22:40",
+                      max_instances=1, coalesce=True, misfire_grace_time=6 * 3600)
     # flush=True: stdout đổ vào logs/scheduler.log bị block-buffer, BlockingScheduler không bao giờ thoát
     # → banner nằm kẹt trong buffer, nhìn log tưởng chưa nạp job mới (đã dính 06/09/2026).
     print("KHBL scheduler khởi động: sync lịch sử 09:00/21:00 + backup PMV+kho 09:30/21:30 (bù 1h) + check KK 60' "

@@ -7,6 +7,7 @@ Số liệu/cột đã kiểm chứng bằng khảo sát 03/09/2026 (xem docs/PH
 import re
 import hashlib
 import logging
+import time
 
 from django.core.cache import cache
 
@@ -441,14 +442,40 @@ def khoa_sap_nv(e):
     return (bo_dau(goi).lower(), goi.lower(), bo_dau(ten).lower())
 
 
-def nhan_vien_ban():
+def nhan_vien_ban(*, with_ttl=False):
     """DS nhân viên đang làm, ĐÃ xếp theo tên gọi — mọi ô chọn/tìm NV trong hệ đều lấy từ đây."""
-    def _lay():
-        ds = client("nv").query(
-            "SELECT EmpID, EmpName FROM T_EMPLOYEE WITH (NOLOCK) WHERE ISNULL(Active,'1') = '1'")
-        return sorted([dict(r) for r in ds], key=khoa_sap_nv)
+    c = client("nv")
 
-    return cache.get_or_set("khbl:nvban:v2", _lay, 300)
+    def _lay():
+        ds = c.query(
+            "SELECT EmpID, EmpName FROM T_EMPLOYEE WITH (NOLOCK) WHERE ISNULL(Active,'1') = '1'")
+        rows = sorted([dict(r) for r in ds], key=khoa_sap_nv)
+        # BẢN ĐÃ NHỚ 24 giờ (22/12/2026): CHECK GOLD đọc bản này khi KK mất / trong nhịp 2 giây — KHÔNG hỏi KK
+        # (sự cố 18/11/2026). Chỉ GHI THÊM ở đây; hành vi của nhan_vien_ban với mọi màn khác giữ nguyên.
+        cache.set("khbl:nvban:cu:" + c.target, rows, 86400)
+        return rows, time.monotonic() + 300
+
+    # Máy quầy chỉ dùng phần thời gian còn lại của cùng bản danh sách trên máy chủ.
+    rows, expires = cache.get_or_set("khbl:nvban:v3:" + c.target, _lay, 300)
+    if with_ttl:
+        return rows, max(0, int(expires - time.monotonic()))
+    return rows
+
+
+def nhan_vien_ban_da_nho():
+    """DS nhân viên của lần đọc thành công gần nhất (giữ 24 giờ, đã xếp theo tên gọi) — KHÔNG hỏi KK.
+    Chưa có bản nào (vừa RESET, chưa trang nào đọc DS nhân viên) thì trả []. Không bao giờ ném lỗi: CHECK GOLD
+    gọi hàm này trong nhịp 2 giây và khi máy KK đang mất kết nối."""
+    try:
+        return list(cache.get("khbl:nvban:cu:" + client("nv").target) or [])
+    except Exception:
+        logger.exception("Không đọc được bản DS nhân viên đã nhớ")
+        return []
+
+
+def ten_nhan_vien_da_nho():
+    """{EmpID: EmpName} từ nhan_vien_ban_da_nho() — KHÔNG hỏi KK, không ném lỗi."""
+    return {str(r.get("EmpID") or "").strip(): r.get("EmpName") or "" for r in nhan_vien_ban_da_nho()}
 
 
 def tim_nhan_vien(q="", limit=15):

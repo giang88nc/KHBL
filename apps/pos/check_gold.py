@@ -10,7 +10,8 @@ quét lại đúng mã đó khi TRẢ món về tủ. Dựng lại từ bản V3
 
 Khác V3 (sửa các điểm yếu của bản cũ):
   · sửa hóa đơn (như V3) đi qua cổng gateway.pmv_billsell_edit: khóa ghi, kiểm trigger, ràng TM+CK = tổng, audit;
-  · bỏ SSE while-True (mỗi tab giữ 1 luồng, ~5 truy vấn/2 giây) → làm mới 5 giây/lần và CHỈ đọc lại khi chữ ký đổi;
+  · bỏ SSE while-True (mỗi tab giữ 1 luồng, ~5 truy vấn/2 giây) → nhịp 2 giây CHỈ MySQL, mỗi tab 1 lượt hỏi tại
+    một thời điểm, lỗi thì giãn nhịp; bảng hàng (có hỏi KK) chỉ đọc lại khi chữ ký của nó đổi;
   · thay khối "còn thiếu" bằng dòng GIAO DỊCH realtime đọc khj_bl.money_flow (kiểu bảng bình luận livestream);
   · gỡ mã khỏi danh sách = ĐÁNH DẤU (còn truy vết) thay vì xóa cứng; unique (ngày, mã SP) chặn 2 máy quét cùng lúc.
 """
@@ -27,6 +28,46 @@ from .models import GoldCheckEntry
 log = logging.getLogger(__name__)
 
 MA_SP = re.compile(r'^[0-9][A-Z](?:[0-9]{6}|[0-9]{8})$')     # 1 số + 1 chữ hoa + 6 hoặc 8 số (y luật V3)
+MA_DAI_TOI_DA = 40                      # ô quét: dài hơn là dính 2 lần đọc / dán nhầm — không đem đi hỏi KK
+LOI_QUET = 'Không quét được: máy KK hoặc CSDL chưa trả lời. Xem lại bảng rồi mới quét lại.'
+LOI_DOC = 'Máy KK hoặc CSDL chưa trả lời — thử lại sau ít giây.'    # câu chung; chi tiết ODBC chỉ vào server.log
+LOI_TAI = 'Máy KK chưa trả lời — danh sách món đang TẠM ẨN (không phải trống). Trang tự thử lại sau ít giây.'
+
+# CẦU DAO KK của CHECK GOLD (22/12/2026, sau sự cố 18/11): KK vừa lỗi thì trong KK_NGHI giây các lượt DỰNG KHỐI
+# bỏ qua phần hỏi KK (bảng hàng · DS nhân viên) → chỉ còn MySQL, không giữ luồng waitress chờ KK 30 giây.
+# Lượt QUÉT vẫn thử KK (là thao tác của người), quét đọc được KK thì đóng cầu dao ngay.
+KHOA_KK_LOI = 'khbl:cg:kk_loi'
+KK_NGHI = 60
+
+
+def _kk_dang_loi():
+    from django.core.cache import cache
+    return bool(cache.get(KHOA_KK_LOI))
+
+
+def _la_loi_kk(exc):
+    """Lỗi do MÁY KK (pyodbc / mạng / hết giờ chờ) — chỉ loại này mới mở cầu dao. Lỗi MySQL (khóa chéo 1213…)
+    hay lỗi mã Python KHÔNG được làm ẩn bảng hàng khi KK vẫn khỏe."""
+    try:
+        import pyodbc
+        if isinstance(exc, pyodbc.Error):
+            return True
+    except ImportError:
+        pass
+    return isinstance(exc, OSError)
+
+
+def _bao_kk_loi(exc=None):
+    """Mở cầu dao KK_NGHI giây. Có `exc` thì chỉ mở khi đó là lỗi của máy KK (_la_loi_kk)."""
+    if exc is not None and not _la_loi_kk(exc):
+        return
+    from django.core.cache import cache
+    cache.set(KHOA_KK_LOI, 1, KK_NGHI)
+
+
+def _kk_da_tra_loi():
+    from django.core.cache import cache
+    cache.delete(KHOA_KK_LOI)
 N9999 = 'N9999'
 TT_NHAN = {'I': 'Trong kho', 'O': 'Đã xuất', 'S': 'Đã bán'}
 TRANG_THAI_HD = {'C': 'Hoàn thành', 'W': 'Đang chờ', 'D': 'Hủy', 'R': 'Trả lại'}
@@ -46,19 +87,45 @@ def chi(value):
 
 
 def loai_ma(raw):
-    """('sp', mã) · ('hd', mã HĐ dạng 26-09-23-000096) · (None, '') — cùng luật nhận mã của V3."""
+    """('sp', mã) · ('hd', mã HĐ dạng 26-09-23-000096) · (None, '') — cùng luật nhận mã của V3.
+
+    Chặn chuỗi dài quá MA_DAI_TOI_DA (máy quét dính 2 lần đọc, dán nhầm cả đoạn) và mã hóa đơn sai khuôn
+    yymmdd + số thứ tự (dùng chung check_bill.chuan_ma) → ném LoiQuet. Trước 22/12/2026 cứ ≥ 7 chữ số là
+    đem đi hỏi máy KK."""
     ma = str(raw or '').strip().upper()
+    if not ma or len(ma) > MA_DAI_TOI_DA:
+        return None, ''
     if MA_SP.match(ma):
         return 'sp', ma
-    so = re.sub(r'\D', '', ma)
-    if len(so) >= 7:
-        return 'hd', f'{so[:2]}-{so[2:4]}-{so[4:6]}-{so[6:].zfill(6)}'
+    if len(re.sub(r'\D', '', ma)) >= 7:
+        from .check_bill import LoiKiem, chuan_ma
+        try:
+            return 'hd', chuan_ma(ma)
+        except LoiKiem as exc:
+            raise LoiQuet(str(exc))
     return None, ''
 
 
-def nhan_vien_ds(c):
-    return c.query("SELECT EmpID, EmpName FROM T_EMPLOYEE WITH (NOLOCK) "
-                   "WHERE Active=1 AND LTRIM(RTRIM(EmpName))<>'' ORDER BY EmpName")
+def _ds_nhan_vien(giu=''):
+    """DS nhân viên cho ô chọn — rule 12: services.nhan_vien_ban (đã xếp theo tên gọi).
+
+    KK lỗi, hoặc cầu dao KK đang mở → dùng BẢN ĐÃ NHỚ 24 giờ (services.nhan_vien_ban_da_nho), không chờ KK;
+    không còn nhớ danh sách rỗng suốt 5 phút như trước 22/12/2026. `giu` = tên đang chọn mà không có trong
+    danh sách (KK lỗi, NV vừa nghỉ) vẫn được giữ làm một lựa chọn, để lượt swap sau không âm thầm bỏ chọn."""
+    from . import services as S
+    if _kk_dang_loi():
+        ds = S.nhan_vien_ban_da_nho()
+    else:
+        try:
+            ds = S.nhan_vien_ban()
+        except Exception as exc:
+            log.warning('CHECK GOLD: chưa đọc được danh sách nhân viên: %s', exc)
+            _bao_kk_loi(exc)
+            ds = S.nhan_vien_ban_da_nho()
+    ds = [e for e in ds if str(e.get('EmpName') or '').strip()]
+    if giu and all(e['EmpName'] != giu for e in ds):
+        ds = [{'EmpID': '', 'EmpName': giu}] + ds
+    return ds
 
 
 def _trang_thai_sp(c, codes):
@@ -75,7 +142,10 @@ def _trang_thai_sp(c, codes):
             "  WHERE s.ProductCode = p.ProductCode ORDER BY bs.TrnDate DESC, bs.TrnTime DESC, bs.TrnID DESC) ban "
             "LEFT JOIN I_CUSTOMER c WITH (NOLOCK) ON c.CustID = ban.CustID "
             "LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID = ban.EmpID "
-            f"WHERE UPPER(p.ProductCode) IN ({','.join('?' * len(lo))})", tuple(lo))
+            # KHÔNG bọc UPPER(): cột nvarchar collation CI nên so khớp vốn không phân biệt hoa/thường, còn
+            # UPPER() làm KK bỏ chỉ mục unique NCL_Uni_Product_ProductCode — đo 22/12/2026: 200 mã 1.0–1.3 s
+            # → 0.15 s, kết quả y hệt.
+            f"WHERE p.ProductCode IN ({','.join('?' * len(lo))})", tuple(lo))
         for r in rows:
             ra[str(r['ProductCode']).strip().upper()] = {
                 'tt': str(r['TT'] or '').strip().upper(), 'ngay_xuat': r['NgayXuat'],
@@ -137,7 +207,9 @@ def _luc_giao_dich(happened_at, created_at):
 
 def _ten_nhan_vien(rows):
     """{id dòng: tên NV}. Phiếu bán/cọc có sẵn tên trong snapshot; PHIẾU THÂU (nhóm ThauNhom) chỉ có emp_id
-    nên tra thêm qua cache danh sách nhân viên (services.nhan_vien_ban, 5 phút) — không hỏi KK mỗi nhịp."""
+    nên tra qua bản mã → tên ĐÃ NHỚ (services.ten_nhan_vien_da_nho, 24 giờ) — TUYỆT ĐỐI không hỏi KK ở đây:
+    hàm này chạy trong nhịp 2 giây; 18/11/2026 KK mất, mỗi nhịp chờ KK 30 giây và kéo treo cả KHBL.
+    Chưa có bản nhớ thì thẻ hiện "—" (bản được nạp lại mỗi lần trang/quét đọc DS nhân viên)."""
     from . import services as S
     from .models import ThauNhom
     can = {r['id']: r['source_group_id'] or r['source_id'] for r in rows
@@ -146,11 +218,7 @@ def _ten_nhan_vien(rows):
         return {}
     nhom = {str(g.pk): (g.emp_id or '').strip()
             for g in ThauNhom.objects.filter(pk__in=[v for v in can.values() if str(v).isdigit()]).only('id', 'emp_id')}
-    try:
-        ten = {str(e['EmpID']).strip(): e['EmpName'] for e in S.nhan_vien_ban()}
-    except Exception:
-        log.exception('CHECK GOLD: không đọc được danh sách nhân viên')
-        ten = {}
+    ten = S.ten_nhan_vien_da_nho()
     return {pk: ten.get(nhom.get(str(v), ''), '') for pk, v in can.items()}
 
 
@@ -417,14 +485,13 @@ def giao_dich(ngay, tu_id=0):
     return ra
 
 
-def sua_hoa_don(c, trn_id, bill_code, posted):
-    """Sửa hóa đơn bán trên KK — mọi lần ghi đều đi qua CỔNG AN TOÀN có sẵn, không mở đường ghi mới:
+def sua_hoa_don(c, trn_id, bill_code, posted, *, allow_pickup_reverse=False):
+    """Sửa hóa đơn bán; metadata từ 01/10/2026 lưu tại KHBL MySQL.
 
       ① khách · NV bán · TK nhận CK · nội dung CK · tách TIỀN MẶT / CHUYỂN KHOẢN → gateway.pmv_billsell_edit
          (ràng buộc CashPay + CardPay = PayAmount, không âm, khóa ghi, kiểm trigger, đọc lại, audit);
-      ② THÔNG TIN ĐƠN Desc3 (kênh · social · khách gửi · đơn cưới + ngày cưới · ghi chú) + TIỀN KHÁCH ĐƯA →
-         gateway.pmv_invoice_update — ĐÚNG thuật toán mobile_invoice.changes (GĐ chốt 29/09/2026): giữ nguyên
-         các khóa Desc3 khác (lịch sử khách lấy hàng…), trả lại khách tự tính = khách đưa − tiền mặt;
+      ② thông tin đơn từ 01/10 → MySQL, tiền khách đưa → cột tiền trên KK;
+         hóa đơn cũ vẫn dùng thuật toán Desc3 hiện hành;
       ③ NV HỖ TRỢ — máy KK không có chỗ, ghi vào sổ KHBL gold_bill.emp_sup_id.
     Kiểm HẾT trước rồi mới ghi, để form sai ở ② không làm ① đã lên KK nửa chừng."""
     from apps.pmv import gateway
@@ -447,22 +514,47 @@ def sua_hoa_don(c, trn_id, bill_code, posted):
     if tien_mat != M.dec(hd['CashPay']) or ck != M.dec(hd['CardPay']):
         doi['CashPay'], doi['CardPay'] = tien_mat, ck
 
-    # ② Desc3 + tiền khách — chỉ khi form gửi kèm (form SỬA luôn gửi 'channel'); kiểm trước trên bản dự kiến
+    # ② Từ 01/10 metadata nằm ở MySQL; tiền khách vẫn giữ trên KK.
     d3_post, d3_doi = None, False
+    local_meta=None; local_changed=False; tender_changed=False; tender_value=None
     if 'channel' in posted:
         if tong < 0:
             raise LoiQuet('Hóa đơn tiệm trả khách (tổng âm) chưa sửa được thông tin đơn ở đây.')
-        d3_post = MI.retail_post(posted)
-        d3_post['tender'] = re.sub(r'\D', '', d3_post.get('tender') or '') or '0'
-        try:
-            goc = MI.load_retail(trn_id, bill_code)
-            du_kien = {**goc, 'CashPay': tien_mat, 'CardPay': ck}
-            sl = MI.retail_quantity(trn_id) if d3_post.get('is_wedding') == '1' else None
-            moi = MI.changes('gold_bill_retail', du_kien, d3_post, bill_quantity=sl)
-        except ValueError as exc:
-            raise LoiQuet(str(exc))
-        d3_doi = (MI.document(moi.get('Desc3')) != MI.document(goc.get('Desc3'))
-                  or any(M.dec(moi[k]) != M.dec(goc.get(k)) for k in ('TienKhachTraThuc', 'TienTraLai') if k in moi))
+        day=hd['TrnDate'].date() if isinstance(hd.get('TrnDate'),dt.datetime) else hd.get('TrnDate')
+        from .mobile_online import START_DATE
+        if day and day>=START_DATE:
+            from .mobile_online import ensure_metadata, apply_order_fields, save_metadata
+            try:
+                local_meta=ensure_metadata(trn_id,bill_code)
+                before=(local_meta.channel,local_meta.social,local_meta.customer_hold,local_meta.customer_hold_note,
+                        local_meta.wedding,local_meta.wedding_date,local_meta.wedding_note,local_meta.wedding_photo_requested)
+                clean={'channel':posted.get('channel',''),'social':posted.get('social',''),
+                       'customer_hold':posted.get('customer_hold',''),
+                       'customer_hold_note':posted.get('customer_hold_note',''),
+                       'wedding':posted.get('is_wedding',''),'wedding_date':posted.get('wedding',''),
+                       'wedding_note':posted.get('note','')}
+                apply_order_fields(local_meta,clean,'check_gold',allow_pickup_reverse=allow_pickup_reverse)
+                after=(local_meta.channel,local_meta.social,local_meta.customer_hold,local_meta.customer_hold_note,
+                       local_meta.wedding,local_meta.wedding_date,local_meta.wedding_note,local_meta.wedding_photo_requested)
+                local_changed=before!=after
+                tender_value=MI.money(re.sub(r'\D','',str(posted.get('tender') or '')) or '0')
+                expected_change=max(0,tender_value-tien_mat)
+                tender_changed=(tender_value!=MI.money(hd.get('TienKhachTraThuc'))
+                                or expected_change!=MI.money(hd.get('TienTraLai')))
+                d3_doi=local_changed or tender_changed
+            except ValueError as exc:raise LoiQuet(str(exc))
+        else:
+            d3_post = MI.retail_post(posted)
+            d3_post['tender'] = re.sub(r'\D', '', d3_post.get('tender') or '') or '0'
+            try:
+                goc = MI.load_retail(trn_id, bill_code)
+                du_kien = {**goc, 'CashPay': tien_mat, 'CardPay': ck}
+                sl = MI.retail_quantity(trn_id) if d3_post.get('is_wedding') == '1' else None
+                moi = MI.changes('gold_bill_retail', du_kien, d3_post, bill_quantity=sl)
+            except ValueError as exc:
+                raise LoiQuet(str(exc))
+            d3_doi = (MI.document(moi.get('Desc3')) != MI.document(goc.get('Desc3'))
+                      or any(M.dec(moi[k]) != M.dec(goc.get(k)) for k in ('TienKhachTraThuc', 'TienTraLai') if k in moi))
 
     # ③ NV hỗ trợ
     sup = str(posted.get('emp_sup_id') or '').strip() if 'emp_sup_id' in posted else None
@@ -479,8 +571,14 @@ def sua_hoa_don(c, trn_id, bill_code, posted):
             da += sorted(doi)
         if d3_doi:
             goc = MI.load_retail(trn_id, bill_code)          # đọc lại SAU khi tách tiền để dấu (stamp) khớp
-            gateway.pmv_invoice_update('gold_bill_retail', str(goc['TrnID']), str(goc['BillCode']).strip(),
-                                       MI.stamp(goc), d3_post)
+            if local_meta:
+                if tender_changed:
+                    gateway.pmv_retail_tender_update(str(goc['TrnID']),str(goc['BillCode']).strip(),
+                                                     MI.stamp(goc),tender_value)
+                if local_changed:save_metadata(local_meta)
+            else:
+                gateway.pmv_invoice_update('gold_bill_retail', str(goc['TrnID']), str(goc['BillCode']).strip(),
+                                           MI.stamp(goc), d3_post)
             da.append('thông tin đơn')
         if sup_doi:
             from .models import GoldBill
@@ -498,6 +596,7 @@ def quet(c, raw, nhan_vien, ngay):
         raise LoiQuet('Mã không đúng dạng mã sản phẩm hay mã hóa đơn.')
     if kieu == 'hd':
         hd = hoa_don(c, ma)
+        _kk_da_tra_loi()                    # vừa đọc được KK → đóng cầu dao
         if not hd:
             raise LoiQuet(f'Không tìm thấy hóa đơn {ma} trên máy KK.')
         return 'hd', hd, f'Đã mở hóa đơn {ma}.', 'ok'
@@ -507,7 +606,8 @@ def quet(c, raw, nhan_vien, ngay):
         cu.save(update_fields=['go_luc', 'go_boi'])
         return 'sp', None, f'Đã gỡ {ma} khỏi danh sách kiểm.', 'canh_bao'
     rows = c.query("SELECT TOP 1 GoldCode, ProductCode, ProductDesc, TotalWeight, Status, SellOutDate "
-                   "FROM T_PRODUCT WITH (NOLOCK) WHERE UPPER(ProductCode)=?", (ma,))
+                   "FROM T_PRODUCT WITH (NOLOCK) WHERE ProductCode=?", (ma,))      # không UPPER() — xem _trang_thai_sp
+    _kk_da_tra_loi()                        # vừa đọc được KK → đóng cầu dao
     if not rows:
         raise LoiQuet(f'Không tìm thấy sản phẩm {ma} trên máy KK.')
     sp = rows[0]
@@ -584,6 +684,26 @@ def hoa_don(c, bill_code):
     h['pay_abs'] = abs(M.dec(h['PayAmount']))
     h['them'] = _desc3(h.get('Desc3'))
     h['d3'] = _desc3_dict(h.get('Desc3'))
+    from .mobile_online import START_DATE
+    day=h['TrnDate'].date() if isinstance(h.get('TrnDate'),dt.datetime) else h.get('TrnDate')
+    h['local_order_metadata']=bool(day and day>=START_DATE)
+    if day and day>=START_DATE:
+        from .mobile_online import ensure_metadata
+        meta=ensure_metadata(str(h['TrnID']),str(h['BillCode']).strip())
+        if meta:
+            h['d3']={'loi':False,'channel':meta.channel,'social':meta.social,
+                     'customer_hold':meta.customer_hold,'customer_hold_note':meta.customer_hold_note,
+                     'wedding':meta.wedding,'NgayCuoi':meta.wedding_date.isoformat() if meta.wedding_date else '',
+                     'note':meta.wedding_note}
+            details=[('Kênh','Online · '+(meta.social or 'Online') if meta.channel=='online' else 'Tại tiệm')]
+            if meta.wedding:
+                details.append(('Đơn cưới',meta.wedding_date.strftime('%d/%m/%Y') if meta.wedding_date else 'Chưa có ngày cưới'))
+                if meta.wedding_note:details.append(('Ghi chú cưới',meta.wedding_note))
+            if meta.customer_hold or meta.pickup_confirmed:
+                details.append(('Khách gửi','Đã giao' if meta.pickup_confirmed else 'Đang gửi'))
+                if meta.customer_hold_note:details.append(('Ghi chú khách gửi',meta.customer_hold_note))
+                if meta.pickup_reason:details.append(('Lý do giao nhận',meta.pickup_reason))
+            h['them']=details
     tm, ck = M.dec(h['CashPay']) != 0, M.dec(h['CardPay']) != 0
     h['phuong_thuc'] = 'Tiền mặt + CK' if tm and ck else ('Chuyển khoản' if ck else ('Tiền mặt' if tm else 'Không thu tiền'))
     h['tl_ban'] = round(sum(r['chi'] for r in h['ban']), 2)
@@ -903,10 +1023,16 @@ def ds_vang_thau(c, ngay):
 
 
 def chu_ky(ngay):
-    """Chữ ký NHẸ của ngày (chỉ MySQL) — trang chỉ tải lại bảng khi chữ ký đổi, thay SSE 2 giây của V3."""
+    """Chữ ký NHẸ của ngày (chỉ MySQL) — trang chỉ tải lại bảng khi chữ ký đổi, thay SSE 2 giây của V3.
+
+    BỐN phần đầu là của BẢNG HÀNG: số dòng | id lớn nhất | giờ gỡ mới nhất | số món đang ngoài tủ (go_luc NULL).
+    ⚠ JS phanHang() trong check_gold.html cắt ĐÚNG 4 phần này — thêm/bớt phần thì sửa cả hai bên.
+    Phần thứ 4 thêm 22/12/2026: LẤY LẠI một món đã trả dùng lại đúng dòng cũ (unique ngày+mã, go_luc về NULL) nên
+    3 phần đầu có thể đứng yên — máy khác không tải lại bảng, món lấy lại không hiện."""
     with connection.cursor() as cur:
-        cur.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(MAX(go_luc),'') FROM gold_check_entry WHERE ngay=%s",
-                    [ngay])
+        cur.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(MAX(go_luc),''), "
+                    "COALESCE(SUM(CASE WHEN go_luc IS NULL THEN 1 ELSE 0 END),0) "
+                    "FROM gold_check_entry WHERE ngay=%s", [ngay])
         a = cur.fetchone()
         # Các cột GĐ chốt phải theo dõi: expected/cash/bank/cus_cash/cus_change/payment_status (+ id mới, + hủy)
         cur.execute("SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(SUM(expected_amount),0), "
@@ -926,18 +1052,32 @@ def chu_ky(ngay):
 # TRANG ĐỨNG RIÊNG (GĐ chốt 23/09/2026): KHÔNG đăng nhập, KHÔNG menu — @login_not_required vượt LoginRequiredMiddleware.
 from django.contrib.auth.decorators import login_not_required       # noqa: E402
 from django.http import HttpResponse, JsonResponse                 # noqa: E402
-from django.shortcuts import render                                 # noqa: E402
+from django.shortcuts import render                                 # noqa: E402,F401
 from django.views.decorators.http import require_GET, require_POST  # noqa: E402
 
 from .check_bill import _nguoi                                      # noqa: E402  (cùng cách xác định "người thao tác")
 
 
+def _ve(request, tep, ctx):
+    """Dựng template CHECK GOLD KHÔNG qua context processor (22/12/2026).
+
+    Context processor chung của KHBL (apps.pos.context_processors.khbl) đọc T_SHOP trên KK cho chân trang qua
+    services.thong_tin_tiem — nhớ 1 giờ nhưng LỖI thì không nhớ, nên KK mất lâu là MỌI lượt dựng khối lại chờ KK
+    30 giây. Các template CHECK GOLD không dùng biến nào của context processor; csrf_token đưa tay vào ngữ cảnh."""
+    from django.middleware.csrf import get_token
+    from django.template.loader import render_to_string
+    return HttpResponse(render_to_string(tep, {**ctx, 'csrf_token': get_token(request)}))
+
+
 def _ngay(request):
+    """Ngày trang đang XEM (?d=). Sai dạng hoặc ở TƯƠNG LAI thì về hôm nay. Lượt QUÉT không dùng ngày này
+    (luôn ghi vào hôm nay — xem quet_view)."""
     raw = (request.GET.get('d') or request.POST.get('d') or '').strip()
+    hom_nay = timezone.localdate()
     try:
-        return dt.date.fromisoformat(raw[:10])
+        return min(dt.date.fromisoformat(raw[:10]), hom_nay)
     except ValueError:
-        return timezone.localdate()
+        return hom_nay
 
 
 def _nv(request):
@@ -948,28 +1088,29 @@ def _khoi(request, ngay, nv, tin='', muc='', hd=None):
     """Khối làm việc: thanh QUÉT + bảng HÀNG ĐÃ LẤY RA + dòng GIAO DỊCH (hoặc panel hóa đơn vừa quét).
 
     Thanh quét nằm TRONG khối (GĐ chốt 27/09/2026) nên mọi đường dựng lại khối đều phải kèm danh sách
-    nhân viên, không riêng trang đầu."""
+    nhân viên, không riêng trang đầu.
+
+    Bảng hàng (hỏi KK) và dòng giao dịch (chỉ MySQL) đọc RIÊNG nhau (22/12/2026): KK mất thì dòng giao dịch vẫn
+    hiện, bảng hàng báo TẠM ẨN (loi_tai) và KHÔNG có chữ ký — JS thấy chữ ký rỗng thì hẹn thử lại 30 giây,
+    không dội tải lại mỗi nhịp. Câu lỗi hiện cho quầy là câu chung; chi tiết ODBC chỉ nằm trong server.log."""
     from . import services as S
     ctx = {'ngay': ngay, 'nv': nv, 'tin': tin, 'muc': muc, 'hd': hd, 'hom_nay': timezone.localdate(),
            'hd_nhom_doi': [('Đổi ngang vàng', hd.get('doi_ngang') or []), ('Đổi thâu vào', hd.get('doi_thau') or [])]
            if hd else []}
-    # Danh sách nhân viên đổi rất thưa mà khối này dựng lại sau MỖI lượt quét → nhớ 5 phút cho đỡ phiền máy KK
-    from django.core.cache import cache
-    ds_nv = cache.get('cg_nhan_vien')
-    if ds_nv is None:
-        try:
-            ds_nv = nhan_vien_ds(S.client('check_gold'))
-        except Exception:
-            log.exception('CHECK GOLD: không đọc được danh sách nhân viên')
-            ds_nv = []
-        cache.set('cg_nhan_vien', ds_nv, 300)
-    ctx['nhan_vien_ds'] = ds_nv
+    ctx['nhan_vien_ds'] = _ds_nhan_vien(nv)
     try:
-        ctx.update(rows=danh_sach(S.client('check_gold'), ngay), gd=giao_dich(ngay), chu_ky=chu_ky(ngay))
-    except Exception as exc:
-        log.exception('CHECK GOLD: không đọc được dữ liệu ngày %s', ngay)
-        from .customer import error_message
-        ctx['loi'] = error_message(exc)
+        if _kk_dang_loi() and GoldCheckEntry.objects.filter(ngay=ngay, go_luc__isnull=True).exists():
+            ctx['loi_tai'] = LOI_TAI        # cầu dao KK đang mở: không hỏi KK (ngày không có món thì vẫn dựng được)
+        else:
+            ctx.update(rows=danh_sach(S.client('check_gold'), ngay), chu_ky=chu_ky(ngay))
+    except Exception as exc:                # mọi lần đọc trong khối đều nằm trong try: _khoi KHÔNG bao giờ ném 500
+        log.exception('CHECK GOLD: không đọc được bảng hàng ngày %s', ngay)
+        _bao_kk_loi(exc)
+        ctx['loi_tai'] = LOI_TAI
+    try:
+        ctx['gd'] = giao_dich(ngay)
+    except Exception:
+        log.exception('CHECK GOLD: không đọc được dòng giao dịch ngày %s', ngay)
     return ctx
 
 
@@ -980,25 +1121,31 @@ def trang(request):
     ngay, nv = _ngay(request), _nv(request)
     ctx = _khoi(request, ngay, nv)
     tep = 'pos/_check_gold_khoi.html' if request.headers.get('HX-Request') else 'pos/check_gold.html'
-    return render(request, tep, ctx)
+    return _ve(request, tep, ctx)
 
 
 @login_not_required
 @require_POST
 def quet_view(request):
+    """Lượt QUÉT luôn ghi vào HÔM NAY của máy chủ (GĐ chốt 22/12/2026), KHÔNG theo ngày trang đang xem:
+    30/10/2026 tab mở từ tối hôm trước nên 103 lượt quét cả ngày rơi vào sổ 29/10 (09/11 thêm 15 lượt).
+    Quét món xong thì khối trả về là của hôm nay (JS đồng bộ lại ô ngày); chỉ mở hóa đơn mới giữ ngày đang xem."""
     from . import services as S
-    ngay, nv = _ngay(request), _nv(request)
-    hd = None
+    ngay_xem, nv, hom_nay = _ngay(request), _nv(request), timezone.localdate()
+    hd, kieu = None, None
     try:
-        kieu, du_lieu, tin, muc = quet(S.client('check_gold'), request.POST.get('ma', ''), nv, ngay)
+        kieu, du_lieu, tin, muc = quet(S.client('check_gold'), request.POST.get('ma', ''), nv, hom_nay)
         hd = du_lieu if kieu == 'hd' else None
+        if kieu == 'sp' and ngay_xem != hom_nay:
+            tin += f' · đã ghi vào HÔM NAY {hom_nay:%d/%m/%Y}'
     except LoiQuet as exc:
         tin, muc = str(exc), 'loi'
     except Exception as exc:
         log.exception('CHECK GOLD: quét lỗi')
-        from .customer import error_message
-        tin, muc = error_message(exc), 'loi'
-    return render(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, tin, muc, hd))
+        _bao_kk_loi(exc)                    # lỗi KK: khối trả về ngay sau đây không chờ KK thêm lần nữa
+        tin, muc = LOI_QUET, 'loi'
+    ngay = ngay_xem if kieu == 'hd' else hom_nay
+    return _ve(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, tin, muc, hd))
 
 
 @login_not_required
@@ -1007,7 +1154,7 @@ def go_view(request, pk):
     ngay, nv = _ngay(request), _nv(request)
     ma = go_dong(pk, _nguoi(request))
     tin = f'Đã gỡ {ma} khỏi danh sách kiểm.' if ma else 'Dòng đã được gỡ trước đó.'
-    return render(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, tin, 'canh_bao'))
+    return _ve(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, tin, 'canh_bao'))
 
 
 def _the_json(g):
@@ -1025,12 +1172,15 @@ def theo_doi(request):
         moi  — trọn nội dung CHỈ những thẻ trang chưa có hoặc có dấu khác;
         gon  — id các thẻ đang ở dạng thu gọn (đổi theo đồng hồ, không theo nội dung).
     Trước đây gửi trọn mọi thẻ mỗi 2 giây (~640 byte/thẻ → 54 thẻ ≈ 35 KB/2 giây/máy), GĐ chốt 27/09/2026.
-    Trang chỉ tải lại bảng HÀNG ĐÃ LẤY RA (có hỏi KK) khi phần chữ ký của bảng đó đổi — tiết kiệm máy KK."""
+    Trang chỉ tải lại bảng HÀNG ĐÃ LẤY RA (có hỏi KK) khi phần chữ ký của bảng đó đổi — tiết kiệm máy KK.
+    hom_nay — ngày của máy chủ: qua nửa đêm trang đang ở "hôm nay" cũ thì JS tự sang ngày mới (22/12/2026).
+    ⚠ Đường này KHÔNG được hỏi KK, kể cả gián tiếp (18/11/2026 tra tên NV qua KK ở đây đã kéo treo cả KHBL)."""
     ngay = _ngay(request)
     ky = chu_ky(ngay)
     biet = dict(x.split(':', 1) for x in (request.GET.get('biet') or '').split(',') if ':' in x)
     gd = giao_dich(ngay)
     return JsonResponse({'chu_ky': ky, 'doi': ky != (request.GET.get('ky') or ''),
+                         'hom_nay': timezone.localdate().isoformat(),
                          'ds': [[g['id'], g['h']] for g in gd],
                          'moi': [_the_json(g) for g in gd if biet.get(str(g['id'])) != g['h']],
                          'gon': [g['id'] for g in gd if g['gon']]})
@@ -1050,8 +1200,11 @@ def _ds_tk(c, hd):
 
 def _ds_nv(c, hd):
     """Danh sách NV cho form SỬA — cùng lý do với _ds_tk: NV bán / NV hỗ trợ đang ghi trên hóa đơn mà nay đã nghỉ
-    (không còn Active) vẫn phải có trong ô chọn, không thì bấm LƯU sẽ âm thầm đổi sang người khác."""
-    ds = list(nhan_vien_ds(c))
+    (không còn Active) vẫn phải có trong ô chọn, không thì bấm LƯU sẽ âm thầm đổi sang người khác.
+    Nguồn theo rule 12: services.nhan_vien_ban. KK lỗi thì NÉM lỗi (không trả []): form thiếu danh sách mà
+    vẫn cho LƯU sẽ xóa EmpID trên KK — người gọi phải dựng popup lỗi tĩnh (xem _popup_sua_loi)."""
+    from . import services as S
+    ds = [dict(e) for e in S.nhan_vien_ban() if str(e.get('EmpName') or '').strip()]
     co = {str(e['EmpID']).strip() for e in ds}
     for ma, ten in ((str((hd or {}).get('EmpID') or '').strip(), (hd or {}).get('EmpName')),
                     (str((hd or {}).get('emp_sup_id') or '').strip(), (hd or {}).get('nv_ho_tro'))):
@@ -1073,15 +1226,40 @@ def sua_form(request, bill_code):
         bank = _ds_tk(c, hd)
     except Exception as exc:
         log.exception('CHECK GOLD: mở popup sửa hóa đơn lỗi')
-        from .customer import error_message
-        return render(request, 'pos/_check_gold_sua.html', {'loi': error_message(exc), 'ngay': _ngay(request)})
+        return _ve(request, 'pos/_check_gold_sua.html', {'loi': LOI_DOC, 'ngay': _ngay(request)})
     if not hd:
-        return render(request, 'pos/_check_gold_sua.html', {'loi': f'Không tìm thấy hóa đơn {bill_code}.',
+        return _ve(request, 'pos/_check_gold_sua.html', {'loi': f'Không tìm thấy hóa đơn {bill_code}.',
                                                             'ngay': _ngay(request)})
     from .mobile_invoice import SOCIALS
-    return render(request, 'pos/_check_gold_sua.html', {'hd': hd, 'nhan_vien_ds': nv, 'bank_ds': bank,
+    return _ve(request, 'pos/_check_gold_sua.html', {'hd': hd, 'nhan_vien_ds': nv, 'bank_ds': bank,
                                                         'ngay': _ngay(request), 'nv': _nv(request),
                                                         'social_ds': SOCIALS})
+
+
+def _popup_sua_loi(request, c, bill_code, loi, ngay, nv):
+    """Popup SỬA sau một lượt LƯU lỗi: dựng lại ĐỦ form (hóa đơn + DS nhân viên + DS tài khoản + kênh).
+
+    Trước 22/12/2026 nhánh lỗi chung trả form với nhan_vien_ds=[] và bank_ds=[] — bấm LƯU lần nữa là gửi
+    EmpID/Desc4 rỗng lên KK. Dựng lại không được (KK mất) thì trả popup LỖI TĨNH, không có form để lưu.
+
+    ⚠ Form SỬA gửi với hx-target="#cg-khoi" (để lượt lưu thành công thay khối + đóng popup bằng OOB). Phản hồi
+    LỖI phải ép về #cg-modal bằng HX-Retarget/HX-Reswap — không thì popup lỗi đè mất cả khối làm việc."""
+    from .mobile_invoice import SOCIALS
+    ra = None
+    try:
+        hd = hoa_don(c, bill_code)
+        if hd:
+            ra = _ve(request, 'pos/_check_gold_sua.html', {
+                'hd': hd, 'loi': loi, 'ngay': ngay, 'nv': nv, 'nhan_vien_ds': _ds_nv(c, hd),
+                'bank_ds': _ds_tk(c, hd), 'social_ds': SOCIALS})
+    except Exception:
+        log.exception('CHECK GOLD: không dựng lại được form sửa %s', bill_code)
+    if ra is None:
+        ra = _ve(request, 'pos/_check_gold_sua.html', {
+            'loi': f'{loi} — chưa mở lại được form (máy KK chưa trả lời). Đóng popup, quét lại hóa đơn sau ít giây.',
+            'ngay': ngay})
+    ra['HX-Retarget'], ra['HX-Reswap'] = '#cg-modal', 'innerHTML'
+    return ra
 
 
 @login_not_required
@@ -1092,19 +1270,22 @@ def sua_luu(request, bill_code):
     ngay, nv = _ngay(request), _nv(request)
     c = S.client('check_gold')
     try:
-        tin = sua_hoa_don(c, request.POST.get('trn_id', ''), bill_code, request.POST)
+        from .mobile_online import can_reverse_pickup
+        tin = sua_hoa_don(c, request.POST.get('trn_id', ''), bill_code, request.POST,
+                          allow_pickup_reverse=can_reverse_pickup(request))
     except LoiQuet as exc:
-        hd = hoa_don(c, bill_code)
-        from .mobile_invoice import SOCIALS
-        return render(request, 'pos/_check_gold_sua.html', {'hd': hd, 'loi': str(exc), 'ngay': ngay, 'nv': nv,
-                                                            'nhan_vien_ds': _ds_nv(c, hd), 'social_ds': SOCIALS,
-                                                            'bank_ds': _ds_tk(c, hd)})
+        return _popup_sua_loi(request, c, bill_code, str(exc), ngay, nv)
     except Exception as exc:
         log.exception('CHECK GOLD: lưu hóa đơn lỗi')
         from .customer import error_message
-        return render(request, 'pos/_check_gold_sua.html', {'hd': hoa_don(c, bill_code), 'loi': error_message(exc),
-                                                            'ngay': ngay, 'nv': nv, 'nhan_vien_ds': [], 'bank_ds': []})
-    ra = render(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, tin, 'ok', hoa_don(c, bill_code)))
+        return _popup_sua_loi(request, c, bill_code, error_message(exc), ngay, nv)
+    try:
+        hd_moi = hoa_don(c, bill_code)
+    except Exception as exc:                # đã ghi xong; đọc lại lỗi thì đóng popup, báo kết quả, không 500
+        log.exception('CHECK GOLD: đọc lại hóa đơn %s sau khi lưu lỗi', bill_code)
+        _bao_kk_loi(exc)                    # khối trả về ngay sau đây không chờ KK thêm lần nữa
+        hd_moi = None
+    ra = _ve(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, tin, 'ok', hd_moi))
     ra.content = b'<div id="cg-modal" hx-swap-oob="true"></div>' + ra.content       # đóng popup
     return ra
 
@@ -1129,18 +1310,27 @@ def tim_khach(request):
 @login_not_required
 @require_GET
 def hoa_don_view(request, bill_code):
+    """Mở panel hóa đơn từ nút mã HĐ trong popup (Phiếu bán / Phiếu thâu…) — phản hồi TỰ ĐÓNG popup bằng OOB.
+
+    ⚠ 22/12/2026: nút cũ đóng popup bằng onclick NGAY khi bấm → nút bị gỡ khỏi trang trước khi htmx gửi request
+    (htmx 2 bỏ request của phần tử đã rời trang) nên bấm mã HĐ không mở được gì. Popup giờ đóng khi có phản hồi."""
     from . import services as S
     ngay, nv = _ngay(request), _nv(request)
     try:
         hd = hoa_don(S.client('check_gold'), bill_code)
     except Exception as exc:
         log.exception('CHECK GOLD: đọc hóa đơn lỗi')
-        from .customer import error_message
-        return render(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, error_message(exc), 'loi'))
-    if not hd:
-        return render(request, 'pos/_check_gold_khoi.html',
-                      _khoi(request, ngay, nv, f'Không tìm thấy hóa đơn {bill_code}.', 'loi'))
-    return render(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, f'Hóa đơn {bill_code}.', 'ok', hd))
+        _bao_kk_loi(exc)                    # khối trả về ngay sau đây không chờ KK thêm lần nữa
+        ra = _ve(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, LOI_DOC, 'loi'))
+    else:
+        _kk_da_tra_loi()                    # vừa đọc được KK → đóng cầu dao
+        if not hd:
+            ra = _ve(request, 'pos/_check_gold_khoi.html',
+                     _khoi(request, ngay, nv, f'Không tìm thấy hóa đơn {bill_code}.', 'loi'))
+        else:
+            ra = _ve(request, 'pos/_check_gold_khoi.html', _khoi(request, ngay, nv, f'Hóa đơn {bill_code}.', 'ok', hd))
+    ra.content = b'<div id="cg-modal" hx-swap-oob="true"></div>' + ra.content       # đóng popup
+    return ra
 
 
 @login_not_required
@@ -1183,8 +1373,7 @@ def popup(request, kieu):
             return HttpResponse('')
     except Exception as exc:
         log.exception('CHECK GOLD: popup %s lỗi', kieu)
-        from .customer import error_message
-        return render(request, 'pos/_check_gold_popup.html', {'kieu': kieu, 'ngay': ngay, 'loi': error_message(exc)})
+        return _ve(request, 'pos/_check_gold_popup.html', {'kieu': kieu, 'ngay': ngay, 'loi': LOI_DOC})
     # Ngày đông (300+ phiếu) thì chỉ VẼ 200 dòng mới nhất cho nhẹ — tổng tiền vẫn tính trên TẤT CẢ
     if kieu in ('ban', 'thau', 'cam') and len(rows) > TRAN_POPUP:
         tong['tat_ca'] = len(rows)
@@ -1192,4 +1381,4 @@ def popup(request, kieu):
     ctx = {'kieu': kieu, 'ngay': ngay, 'rows': rows, 'tong': tong}
     if kieu == 'vang_thau':
         ctx['tuoi_dong'] = [('Tổng thâu', tong['nhom_thau']), ('Tổng đổi', tong['nhom_doi']), ('TỔNG', tong['nhom'])]
-    return render(request, 'pos/_check_gold_popup.html', ctx)
+    return _ve(request, 'pos/_check_gold_popup.html', ctx)

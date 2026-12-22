@@ -46,6 +46,10 @@ class CheckGoldTests(TestCase):
         self.assertEqual(G.loai_ma('260923000096'), ('hd', '26-09-23-000096'))
         self.assertEqual(G.loai_ma('26-09-23-000096'), ('hd', '26-09-23-000096'))
         self.assertEqual(G.loai_ma('abc')[0], None)
+        # Đợt 1 (22/12/2026): chuỗi quá dài không đem đi hỏi KK; mã HĐ sai khuôn yymmdd báo ngay
+        self.assertEqual(G.loai_ma('9N60017816' * 5), (None, ''))
+        with self.assertRaises(G.LoiQuet):
+            G.loai_ma('261399000001')                                    # tháng 13 · ngày 99
 
     def test_quet_them_roi_go_va_van_truy_vet(self):
         kieu, _, tin, muc = G.quet(kk(), '9n60017816', 'Chị Tuyền', NGAY)
@@ -61,6 +65,29 @@ class CheckGoldTests(TestCase):
         row.refresh_from_db()
         self.assertIsNone(row.go_luc)
         self.assertEqual(GoldCheckEntry.objects.filter(ngay=NGAY).count(), 1)   # unique (ngày, mã) — không sinh dòng 2
+
+    def test_chu_ky_bang_hang_doi_khi_lay_lai_mon_da_tra(self):
+        """LẤY LẠI một món đã trả (không phải món trả gần nhất) dùng lại đúng dòng cũ: 3 phần cũ của chữ ký bảng hàng
+        đứng yên nên máy khác không tải lại bảng. Phần thứ 4 — số món đang ngoài tủ — phải đổi (22/12/2026)."""
+        from django.utils import timezone
+
+        def hang():
+            return G.chu_ky(NGAY).split('|')[:4]                   # JS phanHang() cắt đúng 4 phần này
+        a = GoldCheckEntry.objects.create(ngay=NGAY, product_code='A1', nhan_vien='X')
+        b = GoldCheckEntry.objects.create(ngay=NGAY, product_code='B1', nhan_vien='X')
+        k0 = hang()
+        self.assertEqual((k0[0], k0[3]), ('2', '2'))                  # 2 dòng · 2 món ngoài tủ
+        t = timezone.now()
+        GoldCheckEntry.objects.filter(pk=a.pk).update(go_luc=t)       # trả A
+        GoldCheckEntry.objects.filter(pk=b.pk).update(go_luc=t + dt.timedelta(minutes=5))   # trả B (mới nhất)
+        k1 = hang()
+        self.assertEqual(k1[3], '0')
+        GoldCheckEntry.objects.filter(pk=a.pk).update(go_luc=None)    # lấy lại A — B vẫn là món trả gần nhất
+        k2 = hang()
+        self.assertEqual(k2[:3], k1[:3])                              # đúng ca lỗi cũ: 3 phần cũ không đổi
+        self.assertEqual(k2[3], '1')                                  # phần mới đổi → máy khác tải lại bảng
+        # 4 phần bảng hàng đứng TRƯỚC phần giao dịch (money_flow): ngày không có giao dịch thì phần thứ 5 = 0 dòng
+        self.assertEqual(G.chu_ky(NGAY).split('|')[4], '0')
 
     def test_chan_hang_da_ban_va_canh_bao_ngoai_9999(self):
         ban = dict(KHO, Status='S', SellOutDate=dt.datetime(2026, 9, 20))
@@ -525,6 +552,26 @@ class CheckGoldTests(TestCase):
         self.assertIn('Tổng 250', h)                                     # tổng tiền = 250 × 1 ₫
         self.assertEqual(h.count('class="cg-xem-hd"'), 200)
 
+    def test_nut_ma_hd_trong_popup_mo_duoc_hoa_don(self):
+        """Lỗi tới 22/12/2026: nút mã HĐ đóng popup bằng onclick → nút rời trang trước khi htmx gửi request, bấm
+        không mở được gì. Nút không còn onclick; phản hồi hoa_don_view tự đóng popup bằng OOB (kể cả khi lỗi)."""
+        hd = [{'TrnID': 'T1', 'BillCode': '26-12-22-000272', 'TrnTime': '20:39', 'CustName': '', 'EmpName': '',
+               'PayAmount': Decimal(1), 'CashPay': Decimal(1), 'CardPay': Decimal(0), 'Status': 'C', 'IsDel': '0'}]
+        may = SimpleNamespace(query=lambda sql, params=(): hd if 'TRN_RT_BUYSELL' in sql else [])
+        with patch('apps.pos.services.client', return_value=may):
+            h = self.client.get('/banle/bao-cao/check-gold/ds/ban/', HTTP_HOST='127.0.0.1').content.decode()
+        nut = h[h.index('class="cg-xem-hd"'):h.index('26-12-22-000272</button>')]
+        self.assertNotIn('onclick', nut)
+        self.assertIn('hx-get="/banle/bao-cao/check-gold/hd/26-12-22-000272/', nut)
+        url = '/banle/bao-cao/check-gold/hd/26-12-22-000272/?d=2026-12-22'
+        for kq in ({'BillCode': '26-12-22-000272'}, None, RuntimeError('KK mất')):
+            kw = {'side_effect': kq} if isinstance(kq, Exception) else {'return_value': kq}
+            with patch('apps.pos.check_gold.hoa_don', **kw), patch('apps.pos.services.client', return_value=kk()), \
+                    patch('apps.pos.check_gold._khoi', return_value={}):
+                r = self.client.get(url, HTTP_HOST='127.0.0.1', HTTP_HX_REQUEST='true')
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.content.startswith(b'<div id="cg-modal" hx-swap-oob="true"></div>'), repr(kq))
+
     def test_the_cam_do_ghi_ro_ten_nghiep_vu(self):
         """GĐ chốt 27/09/2026: thẻ phiên cầm đồ ghi ĐÚNG nghiệp vụ (Gia hạn · Cầm thêm…), không gộp theo chiều tiền."""
         from django.utils import timezone
@@ -654,6 +701,31 @@ class CheckGoldTests(TestCase):
                 G.sua_hoa_don(None, 'TRB9', hd['BillCode'], dict(posted, card_pay='500.000'))
         ghi_tien.assert_not_called(); ghi_d3.assert_not_called()
 
+    def test_sua_hoa_don_tu_thang_10_luu_phan_loai_mysql(self):
+        from apps.pos.models import MobileOrderMetadata
+        meta=MobileOrderMetadata.objects.create(trn_id='TRB10',bill_code='26-10-01-000010',trn_date='2026-10-01')
+        hd={'TrnID':'TRB10','BillCode':meta.bill_code,'TrnDate':dt.datetime(2026,10,1),
+            'PayAmount':Decimal(1000000),'CashPay':Decimal(1000000),'CardPay':Decimal(0),
+            'TienKhachTraThuc':Decimal(0),'TienTraLai':Decimal(0),'CustID':'CU1','EmpID':'E1',
+            'Desc4':'','Desc5':'','emp_sup_id':'','co_so_khbl':False}
+        posted={'cash_pay':'1.000.000','card_pay':'0','cust_id':'CU1','emp_id':'E1','desc4':'','desc5':'',
+                'channel':'online','social':'Zalo','customer_hold':'1','customer_hold_note':'hẹn lấy',
+                'is_wedding':'1','wedding':'2026-11-11','note':'nhắc hình','tender':'0'}
+        goc={'TrnID':'TRB10','BillCode':meta.bill_code,'Status':'C','IsDel':'0',
+             'PayAmount':Decimal(1000000),'CardPay':Decimal(0),'CashPay':Decimal(1000000),
+             'TienKhachTraThuc':Decimal(0),'TienTraLai':Decimal(0),'Desc3':'{}'}
+        with patch('apps.pos.check_gold.hoa_don',return_value=hd),\
+             patch('apps.pos.mobile_invoice.load_retail',return_value=goc),\
+             patch('apps.pmv.gateway.pmv_invoice_update') as old_write,\
+             patch('apps.pmv.gateway.pmv_retail_tender_update') as tender_write:
+            result=G.sua_hoa_don(None,'TRB10',meta.bill_code,posted)
+        meta.refresh_from_db()
+        self.assertIn('thông tin đơn',result)
+        self.assertEqual((meta.channel,meta.social,meta.customer_hold,meta.wedding_date),
+                         ('online','Zalo',True,dt.date(2026,11,11)))
+        self.assertEqual((meta.customer_hold_note,meta.wedding_note),('hẹn lấy','nhắc hình'))
+        old_write.assert_not_called();tender_write.assert_not_called()
+
     def test_form_sua_giu_tk_va_nv_dang_ghi(self):
         """TK nhận CK / NV bán / NV hỗ trợ đang ghi trên hóa đơn mà không còn trong danh sách đang bật vẫn phải có
         trong ô chọn — không thì bấm LƯU là âm thầm xóa hoặc đổi sang người khác (thực đo 29/09/2026)."""
@@ -662,8 +734,10 @@ class CheckGoldTests(TestCase):
             else [{'EmpID': 'E1', 'EmpName': 'Liên'}]))
         hd = {'Desc4': '50361307', 'EmpID': 'E9', 'EmpName': 'Hạnh', 'emp_sup_id': 'E1', 'nv_ho_tro': 'Liên'}
         self.assertEqual([b['NumberBank'] for b in G._ds_tk(may, hd)], ['50361307', '111'])
-        self.assertEqual([e['EmpID'] for e in G._ds_nv(may, hd)], ['E9', 'E1'])       # E1 có sẵn, không nhân đôi
-        self.assertEqual(G._ds_nv(may, hd)[0]['EmpName'], 'Hạnh (đã nghỉ)')
+        # DS NV lấy theo rule 12 (services.nhan_vien_ban) từ 22/12/2026
+        with patch('apps.pos.services.nhan_vien_ban', return_value=[{'EmpID': 'E1', 'EmpName': 'Liên'}]):
+            self.assertEqual([e['EmpID'] for e in G._ds_nv(may, hd)], ['E9', 'E1'])   # E1 có sẵn, không nhân đôi
+            self.assertEqual(G._ds_nv(may, hd)[0]['EmpName'], 'Hạnh (đã nghỉ)')
         self.assertEqual([b['NumberBank'] for b in G._ds_tk(may, {'Desc4': '111'})], ['111'])
 
     def test_moi_view_check_gold_khong_can_dang_nhap(self):
@@ -687,3 +761,179 @@ class CheckGoldTests(TestCase):
                                  'cust_id': 'CU1', 'emp_id': 'E1', 'desc5': ''})
         self.assertIn('Đã lưu', tin)
         self.assertEqual(ghi.call_args[0][1], {'Desc4': '50361307', 'CashPay': Decimal(400), 'CardPay': Decimal(600)})
+
+
+class CheckGoldDot1Tests(TestCase):
+    """ĐỢT 1 (22/12/2026) — mỗi bài ứng với một sự cố / lỗi thật trong báo cáo kiểm tra CHECK GOLD."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        with connection.cursor() as c:
+            c.execute('CREATE TABLE IF NOT EXISTS bank_notifications (id integer primary key, '
+                      'transaction_time text, direction text, ma_chung_tu text, trans_amount numeric)')
+
+    def tearDown(self):
+        with connection.cursor() as c:
+            c.execute('DROP TABLE IF EXISTS bank_notifications')
+
+    def test_nhip_2_giay_khong_hoi_kk_ke_ca_khi_thieu_ten_nv(self):
+        """Sự cố 18/11/2026: nhịp 2 giây tra tên NV phiếu thâu qua KK; KK mất → mỗi nhịp chờ 30 giây, treo cả KHBL."""
+        from django.utils import timezone
+        from apps.pos.models import MoneyFlow
+        hom_nay = timezone.localdate()
+        MoneyFlow.objects.create(direction='OUT', service='GOLD_BUY', source_system='KHBL', source_type='thau_nhom',
+                                 source_id='999', source_bill_code='B1', business_date=hom_nay,
+                                 expected_amount=1000, cash_amount=1000)
+
+        def cam_hoi(*a, **k):
+            raise AssertionError('nhịp 2 giây không được hỏi KK')
+        with patch('apps.pos.services.nhan_vien_ban', side_effect=cam_hoi), \
+                patch('apps.pos.services.client', return_value=SimpleNamespace(target='kk', query=cam_hoi)):
+            r = self.client.get('/banle/bao-cao/check-gold/theo-doi/?d=' + hom_nay.isoformat(), HTTP_HOST='127.0.0.1')
+        self.assertEqual(r.status_code, 200, r.content.decode()[:300])
+        j = r.json()
+        self.assertEqual(j['hom_nay'], hom_nay.isoformat())             # JS dựa vào đây để tự sang ngày
+        self.assertEqual([g['ma'] for g in j['moi']], ['B1'])
+
+    def test_ds_nhan_vien_ban_nho_24h_va_cau_dao_kk(self):
+        """Bản DS NV được nhớ 24 giờ sau mỗi lần đọc thành công (nhan_vien_ban giữ nguyên hành vi với màn khác).
+        CHECK GOLD: KK lỗi → mở CẦU DAO 60 giây; trong lúc đó dựng khối KHÔNG hỏi KK (DS NV lấy bản đã nhớ,
+        bảng hàng báo TẠM ẨN), quét đọc được KK thì đóng cầu dao."""
+        from django.core.cache import cache
+        from django.utils import timezone
+        from apps.pos import services as S
+        goi = []
+
+        def tot(sql, params=()):
+            goi.append('tot')
+            return [{'EmpID': 'E7 ', 'EmpName': 'Bích Tuyền'}]
+        with patch('apps.pos.services.client', return_value=SimpleNamespace(target='kk', query=tot)):
+            self.assertEqual(S.nhan_vien_ban()[0]['EmpName'], 'Bích Tuyền')
+            self.assertEqual(S.ten_nhan_vien_da_nho(), {'E7': 'Bích Tuyền'})
+        cache.delete('khbl:nvban:v3:kk')                               # hết 5 phút, KK mất
+        GoldCheckEntry.objects.create(ngay=timezone.localdate(), product_code='9N60017816')
+
+        def hong(sql, params=()):
+            goi.append('hong')
+            raise OSError('[08001] TCP Provider: timeout')
+        may = SimpleNamespace(target='kk', query=hong)
+        with patch('apps.pos.services.client', return_value=may):
+            h1 = self.client.get('/banle/bao-cao/check-gold/', HTTP_HOST='127.0.0.1').content.decode()
+            self.assertEqual(goi.count('hong'), 1)                     # chỉ 1 lần chờ KK, rồi mở cầu dao
+            self.assertTrue(G._kk_dang_loi())
+            h2 = self.client.get('/banle/bao-cao/check-gold/', HTTP_HOST='127.0.0.1').content.decode()
+            self.assertEqual(goi.count('hong'), 1)                     # cầu dao mở: không hỏi KK nữa
+        for h in (h1, h2):
+            self.assertIn('Bích Tuyền', h)                             # DS NV từ bản đã nhớ, không rỗng
+            self.assertIn('TẠM ẨN', h)
+        with patch('apps.pos.services.client', return_value=kk()):
+            G.quet(kk(), '9N60017816', '', timezone.localdate() + dt.timedelta(days=1))
+        self.assertFalse(G._kk_dang_loi())                              # quét đọc được KK → đóng cầu dao
+        self.assertIsNone(cache.get('khbl:nvban:loi:kk'))              # không còn nhớ lỗi trong hàm dùng chung
+        # chỉ lỗi của MÁY KK mới mở cầu dao — lỗi MySQL / lỗi mã không được làm ẩn bảng khi KK khỏe
+        from django.db import OperationalError
+        for loi in (OperationalError(1213, 'Deadlock'), KeyError('x'), RuntimeError('ghi lỗi')):
+            G._bao_kk_loi(loi)
+            self.assertFalse(G._kk_dang_loi(), repr(loi))
+        G._bao_kk_loi(TimeoutError('hết giờ'))
+        self.assertTrue(G._kk_dang_loi())
+        G._kk_da_tra_loi()
+        # cầu dao mở + MySQL lỗi: khối vẫn dựng (báo TẠM ẨN), KHÔNG ném 500
+        G._bao_kk_loi()
+        with patch.object(GoldCheckEntry.objects, 'filter', side_effect=OperationalError(2006, 'gone away')):
+            ctx = G._khoi(SimpleNamespace(GET={}, POST={}), timezone.localdate(), '')
+        self.assertEqual(ctx.get('loi_tai'), G.LOI_TAI)
+        G._kk_da_tra_loi()
+
+    def test_quet_luon_ghi_vao_hom_nay_du_trang_dang_o_ngay_cu(self):
+        """30/10/2026: tab mở từ tối hôm trước → 103 lượt quét cả ngày rơi vào sổ 29/10 (09/11 thêm 15 lượt)."""
+        from django.test import RequestFactory
+        from django.utils import timezone
+        hom_nay = timezone.localdate()
+        with patch('apps.pos.services.client', return_value=kk()):
+            r = self.client.post('/banle/bao-cao/check-gold/quet/', {'ma': '9N60017816', 'd': '2026-09-23', 'nv': ''},
+                                 HTTP_HOST='127.0.0.1')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(GoldCheckEntry.objects.get(product_code='9N60017816').ngay, hom_nay)
+        h = r.content.decode()
+        self.assertIn('data-ngay="%s"' % hom_nay.isoformat(), h)         # khối trả về là của hôm nay
+        self.assertIn('đã ghi vào HÔM NAY', h)
+        self.assertEqual(G._ngay(RequestFactory().get('/', {'d': '2099-01-01'})), hom_nay)   # chặn ngày tương lai
+
+    def test_the_giao_dich_khong_in_so_le_kieu_dau_phay(self):
+        """Trang thật in --cg-con:391,4s (bản địa hóa) → CSS bỏ luôn animation vạch thời gian của thẻ."""
+        from django.template.loader import render_to_string
+        from django.utils import translation
+        g = {'id': 12770, 'nhom': 'vao', 'tt': 'waiting', 'huy': False, 'gon': False, 'ky': 'k', 'h': 'h1',
+             'con': 391.4, 'song': 1800, 'ma': 'M1', 'tt_nhan': 'Chờ tiền', 'gio': '10:00', 'dich_vu': 'Bán hàng',
+             'ra_tien': False, 'tong': Decimal(1000), 'khach': 'A', 'tien_mat': Decimal(1000), 'ck': Decimal(0),
+             'nv': '', 'nhan_ck': '', 'cho_tm': True, 'viec': 'x', 'viec_lop': 'cg-gd__do',
+             'khach_dua': Decimal(0), 'thoi_lai': Decimal(0), 'noi_bat': 0}
+        with translation.override('vi'):
+            h = render_to_string('pos/_check_gold_gd_dong.html', {'g': g})
+        self.assertIn('--cg-con:391.4s', h)
+        self.assertIn('data-con="391.4"', h)
+        self.assertNotRegex(h, r'\d,\ds')
+
+    def test_kk_mat_bang_hang_tam_an_giao_dich_van_hien(self):
+        """KK mất: bảng hàng báo TẠM ẨN (không phải "chưa quét món nào"), không chữ ký (JS hẹn thử lại 30 giây),
+        dòng giao dịch (chỉ MySQL) vẫn hiện, quầy không thấy chi tiết ODBC."""
+        from django.utils import timezone
+        from apps.pos.models import MoneyFlow
+        hom_nay = timezone.localdate()
+        MoneyFlow.objects.create(direction='IN', service='RETAIL', source_system='KHBL', source_type='gold_bill_retail',
+                                 source_id='T1', source_bill_code='26-12-22-000001', business_date=hom_nay,
+                                 expected_amount=1000, cash_amount=1000)
+        GoldCheckEntry.objects.create(ngay=hom_nay, product_code='9N60017816')
+
+        def hong(sql, params=()):
+            raise OSError('[08001] TCP Provider: timeout')
+        with patch('apps.pos.services.client', return_value=SimpleNamespace(target='kk', query=hong)):
+            h = self.client.get('/banle/bao-cao/check-gold/', HTTP_HOST='127.0.0.1').content.decode()
+        self.assertIn('TẠM ẨN', h)
+        self.assertIn('data-chu-ky=""', h)
+        self.assertIn('26-12-22-000001', h)
+        self.assertNotIn('08001', h)
+
+    def test_luu_sua_loi_khong_tra_form_thieu_danh_sach(self):
+        """Nhánh lỗi chung của LƯU từng trả form với DS NV/TK RỖNG — bấm LƯU lần nữa là xóa EmpID/Desc4 trên KK."""
+        url = '/banle/bao-cao/check-gold/hd/26-12-22-000001/luu/'
+        with patch('apps.pos.check_gold.sua_hoa_don', side_effect=RuntimeError('ghi lỗi')), \
+                patch('apps.pos.check_gold.hoa_don', side_effect=OSError('KK mất')), \
+                patch('apps.pos.services.client', return_value=kk()):
+            r = self.client.post(url, {'trn_id': 'T1'}, HTTP_HOST='127.0.0.1')
+        self.assertEqual(r.status_code, 200)
+        h = r.content.decode()
+        self.assertNotIn('id="cg-sua"', h)                              # không còn form để bấm LƯU lần nữa
+        self.assertIn('chưa mở lại được form', h)
+        # form gửi với hx-target #cg-khoi → phản hồi lỗi phải ép về popup, không đè mất khối làm việc
+        self.assertEqual((r['HX-Retarget'], r['HX-Reswap']), ('#cg-modal', 'innerHTML'))
+        # đọc lại được hóa đơn nhưng DS nhân viên lỗi → vẫn popup lỗi tĩnh, không form thiếu danh sách
+        with patch('apps.pos.check_gold.sua_hoa_don', side_effect=G.LoiQuet('Tiền lệch')), \
+                patch('apps.pos.check_gold.hoa_don', return_value={'TrnID': 'T1', 'BillCode': '26-12-22-000001'}), \
+                patch('apps.pos.services.nhan_vien_ban', side_effect=RuntimeError('KK mất')), \
+                patch('apps.pos.services.client', return_value=kk()):
+            h = self.client.post(url, {'trn_id': 'T1'}, HTTP_HOST='127.0.0.1').content.decode()
+        self.assertNotIn('id="cg-sua"', h)
+        self.assertIn('Tiền lệch', h)
+
+    def test_don_lich_su_check_gold_giu_3_ngay(self):
+        """GĐ chốt 22/12/2026: chỉ giữ 3 ngày — mặc định chỉ đếm, --apply mới xóa."""
+        from io import StringIO
+        from django.core.management import call_command
+        from django.utils import timezone
+        from apps.pos.models import GoldCheckMoc
+        hom_nay = timezone.localdate()
+        for n in (0, 3, 4, 10):
+            GoldCheckEntry.objects.create(ngay=hom_nay - dt.timedelta(days=n), product_code=f'9N6000000{n}')
+        GoldCheckMoc.objects.create(flow_id=1)
+        GoldCheckMoc.objects.create(flow_id=2)
+        GoldCheckMoc.objects.filter(flow_id=1).update(tao_luc=timezone.now() - dt.timedelta(days=4))
+        out = StringIO()
+        call_command('don_check_gold', stdout=out)
+        self.assertEqual(GoldCheckEntry.objects.count(), 4)
+        self.assertIn('sẽ xóa 2', out.getvalue())
+        call_command('don_check_gold', apply=True, stdout=out)
+        self.assertEqual(sorted((hom_nay - r.ngay).days for r in GoldCheckEntry.objects.all()), [0, 3])
+        self.assertEqual(list(GoldCheckMoc.objects.values_list('flow_id', flat=True)), [2])

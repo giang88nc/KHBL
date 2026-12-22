@@ -5,6 +5,8 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
   vang_thau tách BA khối: THÂU (phiếu thâu độc lập) · ĐỔI - THÂU VÀO · ĐỔI - NGANG VÀNG (vàng cũ trong hóa đơn
   bán, tách theo giá: tính giá bán ra = đổi ngang); header thêm dòng tổng theo nhóm tuổi 610 · 980 · 9999.
   Hai popup này dùng khuôn bảng riêng _check_gold_vang_bang.html, không đi chung nhánh bảng bên dưới.
+· Nút MÃ HĐ (phiếu bán): KHÔNG đóng popup bằng onclick — onclick chạy trước htmx, gỡ nút khỏi trang nên htmx bỏ
+  request (lỗi tới 22/12/2026). Phản hồi của hoa_don_view tự đóng popup bằng OOB #cg-modal.
 {% endcomment %}
 <div class="cg-lop" onclick="if(event.target===this)this.remove()">
   <div class="cg-hop">
@@ -87,7 +89,7 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
         <thead><tr><th>MÃ HĐ</th><th>GIỜ</th><th>KHÁCH</th><th>NV</th><th class="cg-so">TỔNG</th><th class="cg-so">TM</th><th class="cg-so">CK</th><th>TT</th></tr></thead>
         <tbody>{% for r in rows %}<tr><td class="mono"><button type="button" class="cg-xem-hd" title="Mở chi tiết hóa đơn"
               hx-get="{% url 'pos:check_gold_hoa_don' r.BillCode %}?d={{ ngay|date:'Y-m-d' }}" hx-target="#cg-khoi" hx-swap="innerHTML"
-              onclick="document.getElementById('cg-modal').innerHTML=''">{{ r.BillCode|default:r.TrnID }}</button></td>
+              hx-disabled-elt="this">{{ r.BillCode|default:r.TrnID }}</button></td>
           <td class="cg-mo">{{ r.TrnTime|slice:":5" }}</td><td>{{ r.CustName|default:"Khách lẻ" }}</td><td class="cg-mo">{{ r.EmpName|default:"—" }}</td>
           <td class="cg-so">{{ r.PayAmount|tien_tran }}</td><td class="cg-so">{{ r.CashPay|tien_tran }}</td><td class="cg-so">{{ r.CardPay|tien_tran }}</td>
           <td>{% if r.IsDel != '0' %}<span class="cg-tt cg-tt--O">Đã hủy</span>{% elif r.Status == 'C' %}<span class="cg-tt cg-tt--S">Đã chốt</span>{% else %}<span class="cg-tt cg-tt--I">Còn chờ</span>{% endif %}</td></tr>

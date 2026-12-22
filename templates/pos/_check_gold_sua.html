@@ -68,7 +68,7 @@ POPUP SỬA HÓA ĐƠN (CHECK GOLD V4) — sắp lại 29/09/2026 theo 3 khối,
           </div>
         </fieldset>
 
-        {# ③ THÔNG TIN ĐƠN (Desc3) — khóa cả khối (không gửi lên) khi Desc3 cũ không đọc được hoặc hóa đơn tiệm trả khách #}
+        {# ③ THÔNG TIN ĐƠN — từ 01/10/2026 lưu MySQL; phiếu cũ giữ quy tắc Desc3 #}
         <fieldset class="cg-sua3__khoi"{% if hd.d3.loi or hd.PayAmount < 0 %} disabled{% endif %}>
           <legend>Thông tin đơn</legend>
           {% if hd.d3.loi %}<p class="cg-tin cg-tin--loi">Desc3 cũ không phải dạng dữ liệu của app — phải sửa riêng, chưa ghi đè ở đây.</p>
@@ -81,8 +81,10 @@ POPUP SỬA HÓA ĐƠN (CHECK GOLD V4) — sắp lại 29/09/2026 theo 3 khối,
           <div class="cg-o-nhap" id="cg-online"><span>Kênh online</span>
             <div class="cg-sua3__chon">
               {% for s in social_ds %}<label><input type="radio" name="social" value="{{ s }}" {% if hd.d3.social == s %}checked{% endif %}> {{ s }}</label>{% endfor %}
-              <label class="cg-sua3__gui"><input type="checkbox" name="customer_hold" value="1" {% if hd.d3.customer_hold %}checked{% endif %}> Khách gửi hàng tại tiệm</label>
+              {% if not hd.local_order_metadata %}<label class="cg-sua3__gui"><input type="checkbox" name="customer_hold" value="1" {% if hd.d3.customer_hold %}checked{% endif %}> Khách gửi hàng tại tiệm</label>{% endif %}
             </div></div>
+          {% if hd.local_order_metadata %}<div class="cg-o-nhap"><span>Khách gửi</span><div class="cg-sua3__chon"><label class="cg-sua3__gui"><input type="checkbox" name="customer_hold" value="1" {% if hd.d3.customer_hold %}checked{% endif %}> Khách gửi hàng tại tiệm</label></div></div>{% endif %}
+          <label class="cg-o-nhap"><span>Ghi chú khách gửi</span><textarea name="customer_hold_note" rows="2" maxlength="1000">{{ hd.d3.customer_hold_note|default:'' }}</textarea></label>
           <div class="cg-sua3__hang">
             <div class="cg-o-nhap"><span>Đơn cưới</span>
               <div class="cg-sua3__chon"><label><input type="checkbox" name="is_wedding" value="1" id="cg-cuoi" {% if hd.d3.wedding %}checked{% endif %}> Có</label></div></div>
@@ -95,7 +97,7 @@ POPUP SỬA HÓA ĐƠN (CHECK GOLD V4) — sắp lại 29/09/2026 theo 3 khối,
       </div>
 
       <div class="cg-hop__nut"><button type="button" class="cg-nut" onclick="document.getElementById('cg-modal').innerHTML=''">Đóng</button>
-        <button type="submit" class="cg-nut cg-nut--vang" id="cg-luu">LƯU LÊN KK</button></div>
+        <button type="submit" class="cg-nut cg-nut--vang" id="cg-luu">LƯU HÓA ĐƠN</button></div>
     </form>
     <script>
     (function(){
@@ -116,7 +118,7 @@ POPUP SỬA HÓA ĐƠN (CHECK GOLD V4) — sắp lại 29/09/2026 theo 3 khối,
       tm.addEventListener('input',function(){ ve(tm,so(tm)); ve(ck,Math.abs(tong)-so(tm)); kiem(); });
       ck.addEventListener('input',function(){ ve(ck,so(ck)); ve(tm,Math.abs(tong)-so(ck)); kiem(); });
       dua.addEventListener('input',function(){ ve(dua,so(dua)); kiem(); });
-      // Online mới có social + khách gửi; Đơn cưới mới có ngày cưới
+      // Kênh online có social; đơn cưới có ngày cưới.
       function hien(){
         var online=(f.querySelector('input[name=channel]:checked')||{}).value==='online';
         document.getElementById('cg-online').hidden=!online;
@@ -132,8 +134,11 @@ POPUP SỬA HÓA ĐƠN (CHECK GOLD V4) — sắp lại 29/09/2026 theo 3 khối,
           try{
             var r=await fetch('{% url "pos:check_gold_tim_khach" %}?q='+encodeURIComponent(q),{credentials:'same-origin'});
             var j=await r.json();
+            // thoát HTML (22/12/2026): tên khách có dấu nháy / < > làm vỡ nút và data-ten
+            var e=function(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+              return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
             hop.innerHTML=(j.rows||[]).map(function(k){
-              return '<button type="button" data-id="'+k.id+'" data-ten="'+k.ten+'">'+k.ten+'<small>'+(k.dt||'')+(k.cccd?' · '+k.cccd:'')+'</small></button>';
+              return '<button type="button" data-id="'+e(k.id)+'" data-ten="'+e(k.ten)+'">'+e(k.ten)+'<small>'+e(k.dt||'')+(k.cccd?' · '+e(k.cccd):'')+'</small></button>';
             }).join('')||'<i>Không tìm thấy khách.</i>';
             hop.hidden=false;
           }catch(e){ hop.hidden=true; }

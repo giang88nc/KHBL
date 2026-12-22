@@ -561,3 +561,60 @@ body{background:transparent}
 .cg-sua3__ghi{font-size:11px;color:var(--mo)}
 .cg-o-nhap textarea{font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;resize:vertical}
 #cg-luu:disabled{opacity:.45;cursor:not-allowed}
+
+/* ════════ ĐỢT 1 (22/12/2026) — chỉ THÊM ở cuối tệp, không sửa các luật phía trên ════════ */
+/* C6 · cột trong .cg-doi không bị nội dung dài ép bề rộng (điện thoại hết bị thu còn 0,6) */
+.cg-doi>*{min-width:0}
+/* C6 · nhãn dịch vụ trên thẻ chỉ ôm chữ, hết vệt nền be kéo cả ô lưới */
+.cg-gd__dv{justify-self:start}
+/* C6 · nút QUÉT nền gold-700: chữ trắng đạt tương phản ~5:1 (nền gold-500 chỉ 2,46:1) */
+.cg-lenh__quet{background:var(--gold-700);border-color:var(--gold-700)}
+/* C6 · số tiền, trọng lượng thẳng cột */
+.cg-so,.cg-gd__tong,.cg-gd__nhan,.cg-gd__thoi,.cg-gd__dua{font-variant-numeric:tabular-nums}
+
+/* D1 · vạch thời gian chạy bằng transform (compositor) thay vì đổi width từng khung hình.
+   Giữ TÊN keyframes cg-vach: JS bắt animationend 'cg-vach' để cho thẻ rời bảng. */
+.cg-gd__vach{transform-origin:left center;will-change:transform}
+@keyframes cg-vach{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+
+/* Dải nhắc ĐANG XEM NGÀY CŨ */
+.cg-ngay-cu{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 0;padding:6px 10px;border-radius:8px;
+  border:1px solid #B3402A;background:#FBEDE9;color:#B3402A;font-size:13px;font-weight:600}
+.cg-ngay-cu[hidden]{display:none}
+.cg-ngay-cu b{font-variant-numeric:tabular-nums}
+.cg-ngay-cu .cg-ngay-nut{margin-left:auto;border-color:#B3402A;color:#B3402A;background:#fff}
+.cg-xem-ngay-cu #cg-ngay{border-color:#B3402A;color:#B3402A;font-weight:600}
+
+/* Bảng hàng TẠM ẨN vì máy KK chưa trả lời — khác hẳn ô "chưa quét món nào" */
+.cg-trong--loi{border-color:#B3402A;color:#B3402A;background:#FBEDE9;font-weight:600}
+.cg-trong--loi::before{display:none}
+
+/* D2 · "giảm chuyển động" của Windows: luật cũ .cg-nen__vong{display:none} thua độ ưu tiên của .cg-nen>i
+   {display:block}; thêm các hiệu ứng vào/nháy còn sót. KHÔNG tắt .cg-gd__vach — animationend của nó cho thẻ rời bảng. */
+@media (prefers-reduced-motion:reduce){
+  .cg-nen>i.cg-nen__tia,.cg-nen>i.cg-nen__vong{display:none}
+  .cg-trong::before,.cg-vao,.cg-gd--moi,.cg-gd--moi::before,.cg-gd--doi,.cg-gd--het,.cg-gd__so--doi{animation:none!important}
+}
+
+/* ════ SÓNG LAN NGẪU NHIÊN (GĐ chốt 22/12/2026) ════
+   Thay 2 vòng cố định ở giữa-dưới (.cg-nen__vong — nay ẩn, giữ nguyên luật cũ phía trên) bằng các vòng do JS
+   thả vào .cg-nen__lan, chỗ mọc + cỡ ngẫu nhiên:
+   · .cg-lan        sóng NỀN — mờ, 8 giây, vàng kim / xanh xen kẽ, 4 giây một vòng (giữ đúng độ mờ bản cũ).
+   · .cg-lan--nhip  sóng SỰ KIỆN — mỗi sự kiện realtime đúng 1 nhịp: viền dày, có quầng, 2,8 giây; màu theo loại
+                    (bảng MAU_SONG trong check_gold.html).
+   Màu truyền qua biến --cg-lan dạng "r,g,b". Chỉ chạy transform + opacity (GPU), không nặng máy quầy.
+   CỐ Ý KHÔNG tắt theo prefers-reduced-motion: máy chủ / máy quầy tắt hiệu ứng Windows cho nhẹ máy nên trình duyệt
+   luôn báo reduce — GĐ yêu cầu rõ hiệu ứng này. Muốn tắt hẳn: thêm .cg-nen>i.cg-nen__lan{display:none}. */
+.cg-nen>i.cg-nen__vong{display:none}
+.cg-nen>i.cg-nen__lan{inset:0;will-change:auto}
+.cg-lan{position:absolute;border-radius:50%;opacity:0;pointer-events:none;will-change:transform,opacity;
+  border:1px solid rgba(var(--cg-lan),.55);box-shadow:0 0 34px rgba(var(--cg-lan),.22) inset;
+  animation:cg-nen-vong 8s ease-out forwards}
+.cg-lan--nhip{border-width:2px;border-color:rgba(var(--cg-lan),.85);
+  background:radial-gradient(closest-side,transparent 58%,rgba(var(--cg-lan),.14) 84%,transparent);
+  box-shadow:0 0 18px rgba(var(--cg-lan),.40),0 0 36px rgba(var(--cg-lan),.30) inset;
+  animation:cg-lan-nhip 2.8s cubic-bezier(.12,.7,.3,1) forwards}
+@keyframes cg-lan-nhip{0%{transform:scale(.05);opacity:0}8%{opacity:1}55%{opacity:.75}100%{transform:scale(1);opacity:0}}
+/* Lớp phủ: màn hình kín thẻ thì nhịp SỰ KIỆN mọc ở đây — trên nội dung, DƯỚI popup (.cg-lop z-index 50), không chặn
+   chuột/tiêu điểm; multiply để vòng màu đè lên chữ mà chữ vẫn đọc được. */
+.cg-lan-tren{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:40;mix-blend-mode:multiply}

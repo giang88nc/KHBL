@@ -13,6 +13,12 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
 · Lớp phủ popup bắt đầu DƯỚI header (biến --cg-top-h do JS đo) → hàng nút header vẫn bấm được khi popup
   đang mở, bấm là thay thẳng popup mới.
 · Nhịp 2 giây gửi `biet=id:h,…` và chỉ nhận lại TRỌN những thẻ vừa đổi (dấu vân tay h), còn lại chỉ id.
+· ĐỢT 1 (22/12/2026, sau sự cố 18/11): nhịp là chuỗi setTimeout — mỗi tab 1 lượt hỏi tại một thời điểm, quá 8 giây
+  thì bỏ, lỗi thì giãn 2→4→8→16→30 giây. Qua nửa đêm tự sang ngày mới; xem ngày cũ có dải đỏ (lượt quét vẫn
+  ghi vào hôm nay — máy chủ quyết). Chữ máy chủ gửi đều qua esc() trước khi vào innerHTML. Esc đóng popup.
+· SÓNG LAN (22/12/2026, GĐ chốt): vòng sóng mọc NGẪU NHIÊN trên nền, to nhỏ ngẫu nhiên (JS thả vào .cg-nen__lan,
+  thay 2 vòng cố định giữa-dưới). Sóng nền mờ 4 giây một vòng; MỖI sự kiện realtime = ĐÚNG 1 nhịp, màu theo loại
+  (bảng MAU_SONG trong JS: GD mới vào/ra · đủ tiền · cập nhật · hủy · món lấy · món trả).
 {% endcomment %}
 <html lang="vi">
 <head>
@@ -28,13 +34,13 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
 <meta name="apple-mobile-web-app-title" content="CHECK GOLD">
 <link rel="manifest" href="{% url 'pos:check_gold_manifest' %}">
 <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
-<link rel="stylesheet" href="{% static 'css/check_gold.css' %}?v=20260929.3">
+<link rel="stylesheet" href="{% static 'css/check_gold.css' %}?v=20261222.4">
 <script defer src="{% static 'js/vendor/htmx.min.js' %}"></script>
 </head>
 <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
 {# NỀN 4 LỚP: 2 lớp quầng sáng trôi ngược chiều · tia quét dọc · bụi vàng bay — xem cg-nen trong CSS #}
 <div class="cg-nen" aria-hidden="true"><i class="cg-nen__a"></i><i class="cg-nen__b"></i>
-  <i class="cg-nen__tia"></i><i class="cg-nen__hat"></i><i class="cg-nen__vong"></i></div>
+  <i class="cg-nen__tia"></i><i class="cg-nen__hat"></i><i class="cg-nen__vong"></i><i class="cg-nen__lan"></i></div>
 <section class="cg-trang">
   <header class="cg-top">
     <div class="cg-top__ten"><b>CHECK<span>GOLD</span></b><small>Kim Hạnh 2 · Quản lý giao dịch trong ngày</small></div>
@@ -58,6 +64,9 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
   </header>
 
   {# Thanh QUÉT nay nằm trong thẻ MÓN HÀNG (xem chú thích đầu tệp) #}
+  {# Dải nhắc ĐANG XEM NGÀY CŨ (22/12/2026) — JS bật/tắt theo ô ngày; lượt quét vẫn ghi vào hôm nay #}
+  <p class="cg-ngay-cu" id="cg-ngay-cu" role="status" hidden>Đang xem ngày <b></b> — không phải hôm nay. Quét mã vẫn ghi vào HÔM NAY.
+    <button type="button" class="cg-ngay-nut" data-buoc="0">Về hôm nay</button></p>
   <div id="cg-modal"></div>
   <div id="cg-khoi">{% include 'pos/_check_gold_khoi.html' %}</div>
 
@@ -65,6 +74,9 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
     <span class="cg-pill" id="cg-dong-ho">--:--:--</span>
     <span class="cg-pill cg-pill--ok" id="cg-nhip"><i></i>Realtime</span></footer>
 </section>
+{% comment %} Lớp phủ SÓNG SỰ KIỆN (22/12/2026): khi màn hình kín thẻ không còn nền trống, nhịp sự kiện mọc ở lớp này — trên
+   nội dung, dưới popup, không chặn chuột/tiêu điểm. Sóng nền luôn nằm trong .cg-nen. {% endcomment %}
+<div class="cg-lan-tren" id="cg-lan-tren" aria-hidden="true"></div>
 
 <script>
 (function(){
@@ -72,6 +84,12 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
   function oMa(){ return document.getElementById('cg-ma'); }
   function giaTri(id){ var o=document.getElementById(id); return o ? o.value : ''; }
   var tienVN=function(v){ v=Math.round(Number(v)||0); return v.toLocaleString('vi-VN'); };
+  // Chữ máy chủ gửi (mã, tên khách, tên NV…) phải thoát HTML trước khi ghép vào innerHTML (22/12/2026)
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  // Tìm không dấu: gõ "nhan" ra "Nhẫn", "d" ra "đ"
+  function boDau(s){ return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'')
+    .replace(/đ/g,'d').replace(/Đ/g,'D').toLowerCase(); }
   function coPopup(){ return !!document.querySelector('#cg-modal .cg-lop'); }
   function tapTrung(){ var o=oMa(); if(o && !coPopup()) o.focus(); }
   function dangGoMa(){ var o=oMa(); return !!(o && o.value.trim()); }   // đang gõ dở thì đừng tải lại đè lên
@@ -80,7 +98,21 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
   function congNgay(s,n){ var t=new Date(s+'T00:00:00'); t.setDate(t.getDate()+n);
     return t.getFullYear()+'-'+hai(t.getMonth()+1)+'-'+hai(t.getDate()); }
   function capNutNgay(){ var o=document.getElementById('cg-ngay'), sau=document.getElementById('cg-ngay-sau');
-    if(o && sau) sau.disabled = !o.value || o.value>=o.max; }
+    if(o && sau) sau.disabled = !o.value || o.value>=o.max; baoNgayCu(); }
+  // Đang xem NGÀY CŨ → dải đỏ nhắc. Lượt quét vẫn ghi vào hôm nay (máy chủ quyết, không theo ô ngày này).
+  function baoNgayCu(){
+    var o=document.getElementById('cg-ngay'), b=document.getElementById('cg-ngay-cu'); if(!o || !b) return;
+    var cu=!!o.value && !!o.max && o.value<o.max;
+    b.hidden=!cu; document.body.classList.toggle('cg-xem-ngay-cu',cu);
+    if(cu){ var p=o.value.split('-'); b.querySelector('b').textContent=p[2]+'/'+p[1]+'/'+p[0]; }
+  }
+  // Nhớ NV theo máy (22/12/2026, KHÔNG bắt buộc chọn — GĐ chốt): ô đang trống mà máy đã nhớ một tên còn
+  // trong danh sách thì chọn sẵn. Chọn "— Chưa chọn —" cũng được nhớ (là bỏ nhớ).
+  function nhoNv(){
+    var s=document.getElementById('cg-nv'); if(!s || s.value) return;
+    var ten=''; try{ ten=localStorage.getItem('cg_nv')||''; }catch(_){}
+    if(ten && [].some.call(s.options,function(o){ return o.value===ten; })) s.value=ten;
+  }
   document.addEventListener('click',function(e){
     var b=e.target && e.target.closest && e.target.closest('.cg-ngay-nut'); if(!b) return;
     var o=document.getElementById('cg-ngay'), buoc=+b.dataset.buoc;
@@ -99,10 +131,137 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
   function taiLai(){ htmx.ajax('GET','{% url "pos:check_gold" %}?d='+giaTri('cg-ngay')
       +'&nv='+encodeURIComponent(giaTri('cg-nv')),{target:'#cg-khoi',swap:'innerHTML'}); }
   document.addEventListener('change',function(e){
+    if(e.target && e.target.id==='cg-nv'){ try{ localStorage.setItem('cg_nv',e.target.value); }catch(_){} }
     if(e.target && (e.target.id==='cg-ngay' || e.target.id==='cg-nv')){ capNutNgay(); taiLai(); } });
   document.addEventListener('click',function(e){
     if(e.target && e.target.closest && e.target.closest('#cg-lam-moi')){ taiLai(); tapTrung(); } });
-  setInterval(function(){ document.getElementById('cg-dong-ho').textContent=new Date().toLocaleTimeString('vi-VN'); },1000);
+  setInterval(function(){ document.getElementById('cg-dong-ho').textContent=new Date().toLocaleTimeString('vi-VN');
+    if(soLoi) baoNhip(false); },1000);                  // đang mất kết nối: đếm "dữ liệu cũ N giây" theo đồng hồ
+
+  // ───── Bàn phím (22/12/2026): Esc đóng popup · popup đóng bằng đường nào cũng trả tiêu điểm về ô quét ·
+  //       máy quét bắn phím lúc tiêu điểm đang ở NỀN trang thì đưa vào ô quét (trước đây rơi mất) ─────
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Escape' && coPopup()){
+      var goiY=document.getElementById('cg-kh-goi-y');               // đang mở gợi ý khách → Esc chỉ đóng gợi ý
+      if(goiY && !goiY.hidden){ goiY.hidden=true; e.preventDefault(); return; }
+      document.getElementById('cg-modal').innerHTML=''; e.preventDefault(); return; }
+    var a=document.activeElement;
+    if(!coPopup() && (!a || a===document.body) && e.key && e.key.length===1 && !e.ctrlKey && !e.altKey && !e.metaKey){
+      var o=oMa(); if(o) o.focus(); }
+  });
+  // Theo dõi cả .cg-trang (không riêng #cg-modal): lượt LƯU sửa hóa đơn thay hẳn phần tử #cg-modal (hx-swap-oob)
+  var coPopupTruoc=false, trang=document.querySelector('.cg-trang');
+  if(trang && window.MutationObserver) new MutationObserver(function(){
+    var c=coPopup(); if(coPopupTruoc && !c) tapTrung(); coPopupTruoc=c; }).observe(trang,{childList:true,subtree:true});
+
+  // ───── SÓNG LAN (GĐ chốt 22/12/2026): vòng sóng mọc NGẪU NHIÊN trên nền, to nhỏ ngẫu nhiên ─────
+  // · Sóng NỀN: 4 giây một vòng mờ (vàng kim / xanh xen kẽ) — thay 2 vòng cố định giữa-dưới màn hình (.cg-nen__vong).
+  // · Sóng SỰ KIỆN: MỖI sự kiện realtime = ĐÚNG 1 nhịp, rõ và nhanh hơn sóng nền, màu theo loại (MAU_SONG).
+  //   Nhiều sự kiện một lúc thì xếp hàng, cách nhau 0,3 giây để đếm được từng nhịp (chờ tối đa 12 nhịp, dư thì bỏ).
+  // · Chỗ mọc ưu tiên NỀN TRỐNG: thử vài điểm ngẫu nhiên, điểm nào không bị thẻ / header / popup che thì dùng.
+  //   Màn hình kín thẻ (giờ đông) không còn chỗ trống → nhịp SỰ KIỆN mọc ở lớp phủ #cg-lan-tren (trên nội dung,
+  //   pha màu multiply nên chữ vẫn đọc được) để vẫn nhìn thấy; sóng NỀN thì luôn ở dưới.
+  // · Tab ẩn → không vẽ. CỐ Ý KHÔNG theo "giảm chuyển động" của Windows: máy chủ / máy quầy tắt hiệu ứng Windows cho
+  //   nhẹ máy nên trình duyệt luôn báo reduce — theo nó thì GĐ không bao giờ thấy sóng (GĐ yêu cầu rõ hiệu ứng này).
+  var MAU_SONG={
+    vao:'201,160,44',   // giao dịch MỚI tiền vào (bán · chuộc · cọc) — vàng kim
+    ra:'179,64,42',     // giao dịch MỚI tiền ra (thâu · cầm) — đỏ
+    du:'46,125,70',     // giao dịch đổi sang ĐỦ TIỀN / HĐ XONG — xanh lá
+    doi:'192,122,26',   // giao dịch có cập nhật khác (đã ghi, thiếu, cần kiểm…) — cam
+    huy:'94,87,80',     // giao dịch bị HỦY — xám tro
+    lay:'47,109,181',   // món hàng LẤY khỏi tủ (quét lần 1, máy nào quét cũng vậy) — xanh dương
+    tra:'123,79,160'    // món hàng TRẢ về tủ (quét lần 2 = gỡ) — tím
+  };
+  var lopLan=document.querySelector('.cg-nen__lan'), lopTren=document.getElementById('cg-lan-tren');
+  var hangSong=[], henSong=0, songNenLe=false;
+  // trả [x, y, có nền trống không]
+  function choSong(){
+    var w=window.innerWidth, h=window.innerHeight, x=0, y=0;
+    for(var i=0;i<10;i++){
+      x=w*(.04+Math.random()*.92); y=h*(.06+Math.random()*.9);
+      var e=document.elementFromPoint(x,y);
+      if(!e || !e.closest('.cg-the,.cg-top,.cg-chan,.cg-ngay-cu,.cg-lop')) return [x,y,true];   // nền trống
+    }
+    return [x,y,false];
+  }
+  function thaSong(mau,nhip){
+    if(!lopLan || document.hidden) return;
+    var p=choSong(), w=window.innerWidth, h=window.innerHeight;
+    var d=Math.round(Math.min(nhip ? 140+Math.random()*520 : 280+Math.random()*560, Math.min(w,h)*.95));
+    var lop=(nhip && !p[2] && lopTren) ? lopTren : lopLan;       // sự kiện mà không có nền trống → lớp phủ
+    var o=document.createElement('b');
+    o.className=nhip ? 'cg-lan cg-lan--nhip' : 'cg-lan';
+    o.style.cssText='left:'+Math.round(p[0]-d/2)+'px;top:'+Math.round(p[1]-d/2)+'px;width:'+d+'px;height:'+d+'px;--cg-lan:'+mau;
+    var bo=function(){ if(o.parentNode) o.parentNode.removeChild(o); };
+    o.addEventListener('animationend',bo); setTimeout(bo, nhip ? 3600 : 9000);
+    lop.appendChild(o);
+    while(lop.childElementCount>18) lop.removeChild(lop.firstElementChild);
+  }
+  function nhipSong(loai){
+    if(!lopLan || document.hidden || hangSong.length>=12) return;
+    hangSong.push(MAU_SONG[loai]||MAU_SONG.doi);
+    if(!henSong) xaSong();
+  }
+  function xaSong(){
+    var mau=hangSong.shift(); if(!mau){ henSong=0; return; }
+    thaSong(mau,true); henSong=setTimeout(xaSong,300);
+  }
+  setInterval(function(){ songNenLe=!songNenLe; thaSong(songNenLe ? MAU_SONG.vao : MAU_SONG.du, false); },4000);
+  // Bảng MÓN HÀNG: phần chữ ký "số dòng|mã lớn nhất|giờ gỡ mới nhất|số món ngoài tủ" (phanHang). Giữa hai chữ ký:
+  //   moi    = số dòng tăng — món LẤY lần đầu trong ngày (biết chắc);
+  //   ngoai  = số món ngoài tủ đổi = moi + layLai − tra  (layLai: lấy lại món đã trả, dùng lại đúng dòng cũ);
+  //   tra    ≥ 1 khi giờ gỡ mới nhất TĂNG · layLai ≥ 1 khi giờ đó LÙI (lấy lại đúng món vừa trả).
+  // Lấy cách giải thích ít sự kiện nhất khớp các số trên → mỗi món = 1 nhịp (2 món trong cùng nhịp 2 giây = 2 nhịp).
+  // Chữ ký đầu tiên của một NGÀY chỉ ghi mốc — mở trang / đổi ngày không phải sự kiện. Nhịp 2 giây và lượt dựng
+  // khối cùng gọi: chữ ký đã biết thì bỏ qua.
+  var kySong='', ngaySong='';
+  function bietHang(ky,ngay){
+    if(!ky) return;
+    var cu=kySong; kySong=ky;
+    if(ngay!==ngaySong){ ngaySong=ngay; return; }
+    if(!cu || cu===ky) return;
+    var a=cu.split('|'), b=ky.split('|'), goA=a[2]||'', goB=b[2]||'';
+    if((+b[0]||0)<(+a[0]||0)) return;      // số dòng GIẢM = dọn dòng ngày cũ (22:40) / xóa tay — không phải lấy hay trả
+    var moi=Math.max(0,(+b[0]||0)-(+a[0]||0)), ngoai=(+b[3]||0)-(+a[3]||0);
+    var tra=Math.max(goB>goA ? 1 : 0, moi-ngoai);
+    var layLai=Math.max(goB<goA ? 1 : 0, ngoai-moi+tra);
+    var n=0, i;
+    for(i=0;i<moi && n<12;i++,n++) nhipSong('lay');
+    for(i=0;i<layLai && n<12;i++,n++) nhipSong('lay');
+    for(i=0;i<tra && n<12;i++,n++) nhipSong('tra');
+    if(!n) nhipSong('doi');                // đổi mà không khớp kiểu nào ở trên → vẫn 1 nhịp
+  }
+  // Lượt QUÉT của chính máy này khi đang xem NGÀY CŨ: máy chủ trả khối HÔM NAY nên bietHang chỉ ghi mốc ngày mới —
+  // đọc dòng thông báo quét để vẫn có đúng 1 nhịp ("✓ …" = lấy · "Đã gỡ …" = trả · lỗi thì không).
+  function nhipQuet(){
+    var t=document.querySelector('#cg-khoi .cg-tin--dong'); if(!t || t.classList.contains('cg-tin--loi')) return;
+    var s=t.textContent.trim();
+    if(s.charAt(0)==='✓') nhipSong('lay'); else if(s.indexOf('Đã gỡ')===0) nhipSong('tra');
+  }
+  // Thẻ GIAO DỊCH: nhớ "khóa sự kiện" của từng thẻ đã thấy trong NGÀY đang xem = chữ ký tiền (data-ky) + nhãn trạng
+  // thái + việc còn lại. Mỗi lần màn hình có thẻ mới vẽ (nhịp 2 giây hoặc lượt dựng khối) thì đối chiếu:
+  //   id chưa từng thấy → giao dịch MỚI: nhịp vào / ra · khóa khác → giao dịch ĐỔI: nhịp hủy / đủ tiền / cập nhật.
+  // · KHÔNG dùng dấu h: h đổi cả khi chỉ tên NV phiếu thâu đổi (bộ nhớ tên NV trống sau RESET) — không phải sự kiện.
+  // · Thẻ cạn vạch rời bảng rồi được gửi lại y nội dung → không nhịp; quay lại với HĐ XONG / Đã hủy → có nhịp.
+  // · Đối chiếu trên DOM nên thẻ đến qua lượt dựng khối (máy khác quét làm tải lại bảng…) cũng có nhịp.
+  // · Ngày đầu tiên (mở trang / đổi ngày) chỉ ghi mốc, không nhịp.
+  var daThay={}, ngayThe='';
+  function doiChieuThe(ngay){
+    var song=document.getElementById('cg-song'); if(!song || !ngay) return;
+    var ghiMoc=(ngay!==ngayThe);
+    if(ghiMoc){ daThay={}; ngayThe=ngay; }
+    song.querySelectorAll('.cg-gd:not(.cg-gd--het)').forEach(function(e){
+      var id=e.dataset.id, t=e.querySelector('.cg-gd__tt'), v=e.querySelector('.cg-gd__viec');
+      var tt=t ? t.textContent : '', k=[e.dataset.ky||'', tt, v ? v.textContent : ''].join('\u0001'), cu=daThay[id];
+      daThay[id]=k;
+      if(ghiMoc || cu===k) return;
+      if(cu===undefined){ nhipSong(e.classList.contains('cg-gd--ra') ? 'ra' : 'vao'); return; }
+      var doiNhan=(cu.split('\u0001')[1]!==tt);                  // nhãn trạng thái đổi mới tính là hủy / đủ tiền
+      nhipSong(!doiNhan ? 'doi'
+        : e.classList.contains('cg-gd--huy') ? 'huy'
+        : (e.classList.contains('cg-gd--tt-confirmed') || tt==='HĐ XONG') ? 'du' : 'doi');
+    });
+  }
 
   // ───── DÒNG GIAO DỊCH kiểu bình luận livestream: dựng dòng tại máy, chỉ chèn/nháy phần đổi ─────
   function veDong(g){
@@ -111,25 +270,26 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
     el.dataset.id=g.id; el.dataset.ky=g.ky; el.dataset.con=g.con; el.dataset.h=g.h;
     el.style.setProperty('--cg-con',g.con+'s');
     el.style.setProperty('--cg-phan',Math.max(0,Math.min(100,g.con/g.song*100))+'%');
+    // mọi chữ do máy chủ gửi đều qua esc() — tên khách / tên NV / mã phiếu có thể chứa < > " ' &
     var cuoi = g.ra_tien
       ? (g.nhan_ck
-          ? '<span></span><span class="'+g.nhan_ck_lop+'">'+g.nhan_ck+'</span>'
+          ? '<span></span><span class="'+esc(g.nhan_ck_lop)+'">'+esc(g.nhan_ck)+'</span>'
           : '<span class="cg-gd__do">Đưa khách</span><span class="cg-gd__do cg-gd__dua mono'+(g.noi_bat?' cg-gd__noi':'')+'"'
-            +(g.noi_bat?' data-noi="'+g.noi_bat+'"':'')+'>'+tienVN(g.dua_khach)+'</span>')
+            +(g.noi_bat?' data-noi="'+esc(g.noi_bat)+'"':'')+'>'+tienVN(g.dua_khach)+'</span>')
       : g.cho_tm
         ? '<span></span><span class="cg-gd__do cg-gd__cho">Chưa xác nhận tiền mặt</span>'
         : g.nhan_ck
-        ? '<span></span><span class="'+g.nhan_ck_lop+'">'+g.nhan_ck+'</span>'
+        ? '<span></span><span class="'+esc(g.nhan_ck_lop)+'">'+esc(g.nhan_ck)+'</span>'
         : '<span class="cg-gd__nhan mono">Nhận '+tienVN(g.khach_dua)+'</span>'
           +'<span class="cg-gd__do cg-gd__thoi mono'+(g.noi_bat?' cg-gd__noi':'')+'"'
-          +(g.noi_bat?' data-noi="'+g.noi_bat+'"':'')+'>Thối '+tienVN(g.thoi_lai)+'</span>';
-    el.innerHTML='<span class="cg-gd__ma mono">'+g.ma+'</span><span class="cg-gd__tt">'+(g.huy?'Đã hủy':g.tt_nhan)+'</span>'
-      +'<time>'+g.gio+'</time>'
-      +'<span class="cg-gd__dv">'+g.dich_vu+'</span><span></span>'
+          +(g.noi_bat?' data-noi="'+esc(g.noi_bat)+'"':'')+'>Thối '+tienVN(g.thoi_lai)+'</span>';
+    el.innerHTML='<span class="cg-gd__ma mono">'+esc(g.ma)+'</span><span class="cg-gd__tt">'+esc(g.huy?'Đã hủy':g.tt_nhan)+'</span>'
+      +'<time>'+esc(g.gio)+'</time>'
+      +'<span class="cg-gd__dv">'+esc(g.dich_vu)+'</span><span></span>'
       +'<b class="cg-gd__tong mono">'+(g.ra_tien?'−':'')+tienVN(g.tong)+' ₫</b>'
-      +'<span class="cg-gd__kh">'+g.khach+'</span><span class="cg-gd__tm">TM '+tienVN(g.tien_mat)+'</span>'
+      +'<span class="cg-gd__kh">'+esc(g.khach)+'</span><span class="cg-gd__tm">TM '+tienVN(g.tien_mat)+'</span>'
       +'<span class="cg-gd__ck">CK '+tienVN(g.ck)+'</span>'
-      +'<span class="cg-gd__nv">'+(g.nv||'—')+'</span>'+cuoi
+      +'<span class="cg-gd__nv">'+esc(g.nv||'—')+'</span>'+cuoi
       +'<span class="cg-gd__viec '+g.viec_lop+'"></span>'
       +'<i class="cg-gd__vach" aria-hidden="true"></i>';
     el.querySelector('.cg-gd__viec').textContent=g.viec;      // chữ do máy chủ gửi, không nhúng vào HTML
@@ -192,24 +352,122 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
       function(e){ return e.dataset.id+':'+(e.dataset.h||''); }).join(','); }
 
   // ───── Nhịp 2 giây: chữ ký + dòng giao dịch (chỉ MySQL). Bảng hàng chỉ tải lại khi phần của nó đổi ─────
-  var nhip=document.getElementById('cg-nhip'), kyHang='';
-  async function theoDoi(){
-    var el=document.querySelector('[data-chu-ky]');
-    if(!el || document.hidden) return;
-    try{
-      var r=await fetch('{% url "pos:check_gold_theo_doi" %}?d='+giaTri('cg-ngay')
-                        +'&ky='+encodeURIComponent(el.dataset.chuKy)
-                        +'&biet='+encodeURIComponent(bietHienTai()),{credentials:'same-origin'});
-      var j=await r.json();
-      nhip.className='cg-pill cg-pill--ok'; nhip.innerHTML='<i></i>Realtime';
-      veSong(j);
-      var moc=(j.chu_ky||'').split('|').slice(0,3).join('|');     // phần của BẢNG HÀNG (gold_check_entry)
-      // KHÔNG tải lại khi đang mở popup hoặc quầy đang gõ dở mã — swap sẽ xoá trắng ô quét
-      if(kyHang && moc!==kyHang && !coPopup() && !dangGoMa()) taiLai(); else el.dataset.chuKy=j.chu_ky;
-      kyHang=moc;
-    }catch(e){ nhip.className='cg-pill cg-pill--loi'; nhip.innerHTML='<i></i>Mất kết nối'; }
+  // NHỊP BỀN (22/12/2026, sau sự cố 18/11): chuỗi setTimeout thay setInterval — mỗi tab CHỈ 1 lượt hỏi tại một
+  // thời điểm, quá 8 giây thì bỏ lượt, lỗi thì giãn 2 → 4 → 8 → 16 → 30 giây, tab hiện lại thì hỏi ngay.
+  // setInterval cũ bắn đều 2 giây kể cả khi lượt trước chưa xong → máy chủ chậm thì các lượt chồng lên nhau.
+  var URL_THEO_DOI='{% url "pos:check_gold_theo_doi" %}';
+  var nhip=document.getElementById('cg-nhip'), kyHang='', kyMoiNhat='', henNhip=0, dangHoi=false, soLoi=0, lanOk=Date.now();
+  var NHIP=2000, NHIP_MAX=30000, CHO_TOI_DA=8000;
+  // phần chữ ký của BẢNG HÀNG = 4 phần đầu (xem chu_ky() trong check_gold.py — thêm/bớt phần thì sửa cả hai bên).
+  // Phần 4 "số món ngoài tủ" thêm 22/12/2026: lấy lại món đã trả trước đây không làm đổi 3 phần kia.
+  function phanHang(ky){ return (ky||'').split('|').slice(0,4).join('|'); }
+  function datNhip(ms){ clearTimeout(henNhip); henNhip=setTimeout(theoDoi,ms); }
+  function baoNhip(ok){
+    if(ok){ nhip.className='cg-pill cg-pill--ok'; nhip.innerHTML='<i></i>Realtime'; return; }
+    var giay=Math.round((Date.now()-lanOk)/1000);
+    nhip.className='cg-pill cg-pill--loi';
+    nhip.innerHTML='<i></i>'+(giay>=8 ? 'Mất kết nối · dữ liệu cũ '+giay+' giây' : 'Mất kết nối');
   }
-  setInterval(theoDoi,2000);
+  // Qua nửa đêm máy chủ báo hôm nay mới: trang đang ở "hôm nay" cũ thì tự sang ngày mới (trả true);
+  // đang cố ý xem một ngày cũ thì giữ nguyên, chỉ nâng giới hạn ô ngày.
+  function theoNgay(homNay){
+    var o=document.getElementById('cg-ngay'); if(!o || !homNay || o.max===homNay) return false;
+    var dangHomNay=(o.value===o.max); o.max=homNay;
+    if(dangHomNay && o.value!==homNay){ o.value=homNay; capNutNgay(); taiLai(); return true; }
+    capNutNgay(); return false;
+  }
+  async function theoDoi(){
+    clearTimeout(henNhip);
+    if(document.hidden) return;                       // tab ẩn: dừng hẳn — visibilitychange gọi lại khi hiện
+    var el=document.querySelector('[data-chu-ky]');
+    if(!el || dangHoi){ datNhip(NHIP); return; }
+    dangHoi=true;
+    var dGui=giaTri('cg-ngay'), huy=window.AbortController ? new AbortController() : null;
+    var hen=setTimeout(function(){ if(huy) huy.abort(); },CHO_TOI_DA);
+    try{
+      var r=await fetch(URL_THEO_DOI+'?d='+dGui+'&ky='+encodeURIComponent(el.dataset.chuKy)
+                        +'&biet='+encodeURIComponent(bietHienTai()),
+                        {credentials:'same-origin',cache:'no-store',signal:huy?huy.signal:undefined});
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      var j=await r.json();
+      soLoi=0; lanOk=Date.now(); baoNhip(true);
+      // đổi ngày giữa chừng (bấm ‹ › hoặc vừa sang ngày) thì bỏ kết quả của ngày cũ
+      if(!theoNgay(j.hom_nay) && dGui===giaTri('cg-ngay')){
+        veSong(j);
+        kyMoiNhat=phanHang(j.chu_ky);
+        // Nhịp sóng chỉ khi khối trên màn hình ĐÚNG ngày vừa hỏi: vừa bấm "Hôm nay" / ‹ › thì khối ngày cũ còn đó
+        // tới khi khối mới về — lượt dựng khối ấy chỉ ghi mốc ngày mới, không nhịp.
+        var kNay=document.querySelector('[data-chu-ky]');
+        if(kNay && kNay.dataset.ngay===dGui){ doiChieuThe(dGui); bietHang(kyMoiNhat,dGui); }
+        if(nhanKy){ kyHang=kyMoiNhat; nhanKy=false; }      // khối vừa dựng lỗi: nhận chữ ký, không tải lại ngay
+        // Bảng hàng đổi (máy khác quét): tải lại. Đang mở popup / đang gõ dở mã / khối đang tải → HOÃN và KHÔNG
+        // ghi nhận chữ ký mới, để nhịp sau thử lại (bản cũ ghi đè kyHang nên thay đổi bị "nuốt" luôn).
+        if(kyMoiNhat!==kyHang){ if(!coPopup() && !dangGoMa() && !dangTaiKhoi()) taiLai(); }
+        else { el=document.querySelector('[data-chu-ky]'); if(el && el.dataset.chuKy) el.dataset.chuKy=j.chu_ky; }
+      }
+    }catch(e){ soLoi++; baoNhip(false); }
+    finally{ clearTimeout(hen); dangHoi=false; }
+    if(!document.hidden) datNhip(soLoi ? Math.min(NHIP_MAX, NHIP*Math.pow(2,soLoi)) : NHIP);
+  }
+  document.addEventListener('visibilitychange',function(){
+    if(document.hidden) return;
+    if(choThuLai){ choThuLai=false; thuLaiKhoi(); }    // lượt thử lại khối bị hoãn lúc tab ẩn
+    if(!dangHoi) datNhip(0);
+  });
+
+  // ───── Khối #cg-khoi đang tải (quét / tải lại): nhịp không chen thêm lượt tải lại ─────
+  // Cờ là MỐC GIỜ, tự hết sau 35 giây: htmx:afterRequest của form quét bắn trên phần tử đã bị swap thay mất nên
+  // không nổi lên body — dùng cờ đếm sẽ kẹt vĩnh viễn.
+  var taiTu=0, vuaO='', henThuLai=0, vuaQuet=false, URL_QUET='{% url "pos:check_gold_quet" %}';
+  function dangTaiKhoi(){ return !!taiTu && Date.now()-taiTu<35000; }
+  document.body.addEventListener('htmx:beforeRequest',function(e){
+    if(e.detail.target && e.detail.target.id==='cg-khoi') taiTu=Date.now(); });
+  // Xét ĐÍCH GỐC của request (requestConfig.target): phản hồi lỗi của popup Sửa bị HX-Retarget sang #cg-modal,
+  // khi đó detail.target đã đổi nên cờ sẽ kẹt 35 giây.
+  ['htmx:afterRequest','htmx:responseError','htmx:sendError','htmx:timeout'].forEach(function(t){
+    document.body.addEventListener(t,function(e){
+      var d=e.detail||{}, g=(d.requestConfig && d.requestConfig.target) || d.target;
+      if(g && g.id==='cg-khoi') taiTu=0; }); });
+  document.body.addEventListener('htmx:beforeSwap',function(e){
+    if(e.detail.target.id!=='cg-khoi') return;
+    var a=document.activeElement; vuaO=(a && a.id) || '';
+    var rc=e.detail.requestConfig; vuaQuet=!!(rc && String(rc.path||'').indexOf(URL_QUET)>=0);   // khối do form QUÉT trả
+  });
+  // Sau mỗi lượt dựng khối: ghi nhận chữ ký bảng hàng (kyHang), đồng bộ ô ngày theo ngày máy chủ vừa trả
+  // (quét món luôn trả khối HÔM NAY), chọn lại NV đã nhớ.
+  // Khối dựng lỗi (KK mất → không có chữ ký): KHÔNG dội tải lại theo nhịp 2 giây — nhịp kế tiếp chỉ NHẬN chữ ký
+  // hiện tại (nhanKy), còn việc thử lại do hẹn giờ riêng lo: 30 → 60 → 120 giây, tab ẩn thì hoãn tới khi hiện.
+  var thuLaiSau=30000, choThuLai=false, nhanKy=false;
+  // Đang mở popup / gõ dở mã / đang xem panel hóa đơn thì CHƯA thay khối (thay khối sẽ xóa panel, cướp tiêu điểm).
+  function duocThayKhoi(){ return !coPopup() && !dangGoMa() && !document.querySelector('#cg-khoi .cg-the--hd'); }
+  function thuLaiKhoi(){
+    if(duocThayKhoi()) taiLai();
+    // luôn hẹn lượt kế: lượt tải lại lỗi (502 lúc RESET, mất mạng) không có swap nên dongBoKhoi không chạy;
+    // khối dựng xong thì dongBoKhoi tự hủy hẹn này
+    henThuLaiKhoi();
+  }
+  function henThuLaiKhoi(){
+    clearTimeout(henThuLai);
+    henThuLai=setTimeout(function(){
+      if(document.hidden){ choThuLai=true; return; }
+      thuLaiKhoi();
+    },thuLaiSau);
+    thuLaiSau=Math.min(120000,thuLaiSau*2);
+  }
+  function dongBoKhoi(){
+    var el=document.querySelector('[data-chu-ky]'), o=document.getElementById('cg-ngay'); if(!el) return;
+    if(o && el.dataset.homNay && el.dataset.homNay>o.max) o.max=el.dataset.homNay;
+    if(o && el.dataset.ngay && o.value!==el.dataset.ngay) o.value=el.dataset.ngay;
+    capNutNgay(); nhoNv();
+    // Sóng: thẻ giao dịch đến qua khối này (đối chiếu DOM) · bảng hàng đổi (chính máy này vừa quét → 1 nhịp).
+    // Quét khi đang xem NGÀY CŨ: khối về là HÔM NAY nên bietHang chỉ ghi mốc → nhịp theo dòng thông báo quét.
+    var quet=vuaQuet, nhayNgay=(ngaySong!==el.dataset.ngay); vuaQuet=false;
+    doiChieuThe(el.dataset.ngay);
+    clearTimeout(henThuLai); choThuLai=false;
+    if(el.dataset.chuKy){ kyHang=phanHang(el.dataset.chuKy); nhanKy=false; thuLaiSau=30000;
+      bietHang(kyHang,el.dataset.ngay); if(quet && nhayNgay) nhipQuet(); return; }
+    nhanKy=true; henThuLaiKhoi();
+  }
 
   // ───── Lọc + tìm trên bảng hàng (mặc định TRONG KHO), giữ lựa chọn khi bảng vẽ lại ─────
   var locTT='I', timKiem='';
@@ -217,10 +475,10 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
     var o=document.querySelector('[data-cg-loc]'); if(!o)return;
     o.querySelectorAll('button').forEach(function(b){ b.classList.toggle('is-on',b.dataset.tt===locTT); });
     var t=document.getElementById('cg-tim'); if(t && t.value!==timKiem) t.value=timKiem;
-    var hien=0, theoNv={};
+    var hien=0, theoNv={}, tk=boDau(timKiem);
     document.querySelectorAll('#cg-bang tbody tr').forEach(function(tr){
       var hop=(locTT===''||tr.dataset.tt===locTT)
-        && (timKiem===''||tr.innerText.toLowerCase().indexOf(timKiem.toLowerCase())>=0);
+        && (tk===''||boDau(tr.innerText).indexOf(tk)>=0);           // tìm không dấu
       tr.hidden=!hop;
       if(hop){ hien++; var n=(tr.dataset.nv||'').trim(); if(n) theoNv[n]=(theoNv[n]||0)+1; }
     });
@@ -248,9 +506,21 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
     locTT=b.dataset.tt; window.cgApLoc(); tapTrung();
   });
   document.addEventListener('input',function(e){ if(e.target.id==='cg-tim'){ timKiem=e.target.value; window.cgApLoc(); } });
+  // Chỉ xử lý sự kiện bắn trên chính #cg-khoi (e.target): phản hồi có phần OOB (#cg-modal) làm htmx bắn
+  // afterSwap/afterSettle thêm một lần trên phần tử OOB với CÙNG detail.target — tránh chạy dongBoKhoi hai lần.
   document.body.addEventListener('htmx:afterSwap',function(e){
-    if(e.detail.target.id==='cg-khoi'){ window.cgApLoc(); tapTrung(); veChuCho(); } });
-  window.cgApLoc(); tapTrung(); henTatNoiBat(); veChuCho(); capNutNgay(); doTop(); theoDoi();
+    if(e.detail.target.id!=='cg-khoi' || e.target.id!=='cg-khoi') return;
+    taiTu=0; dongBoKhoi(); window.cgApLoc(); veChuCho();
+    if(vuaO!=='cg-tim') tapTrung();
+  });
+  // Đang gõ ô TÌM thì giữ tiêu điểm ở đó (bản cũ luôn giật về ô quét). Phải làm ở afterSettle: htmx 2 tự focus
+  // phần tử [autofocus] (ô quét) trong bước settle, SAU afterSwap.
+  document.body.addEventListener('htmx:afterSettle',function(e){
+    var tg=e.detail && e.detail.target; if(!tg || tg.id!=='cg-khoi' || e.target.id!=='cg-khoi' || vuaO!=='cg-tim') return;
+    var t=document.getElementById('cg-tim');
+    if(t){ t.focus(); var n=t.value.length; try{ t.setSelectionRange(n,n); }catch(_){} }
+  });
+  dongBoKhoi(); window.cgApLoc(); tapTrung(); henTatNoiBat(); veChuCho(); doTop(); theoDoi();
 })();
 </script>
 </body>

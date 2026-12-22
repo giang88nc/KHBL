@@ -50,10 +50,14 @@ http://192.168.1.6:8102 {
 https://tiemvangkimhanh2:8100, https://localhost:8100, https://127.0.0.1:8100, https://192.168.1.6:8100, https://mrgiang:8100 {
 	tls internal
 	encode zstd gzip
+	# GD chot 22/12/2026: log truy cap chi giu 3 ngay; KHONG ghi nhip 2 giay cua CHECK GOLD (~45% so dong log)
+	@cg_nhip path /banle/bao-cao/check-gold/theo-doi/
+	log_skip @cg_nhip
 	log {
 		output file D:/PYTHON/KHBL/logs/caddy-access.log {
 			roll_size 10MiB
-			roll_keep 5
+			roll_keep 30
+			roll_keep_for 72h
 		}
 		format json
 	}

@@ -8,7 +8,7 @@ KHỐI LÀM VIỆC CHECK GOLD V4 (23/09/2026):
 · Thông báo sau mỗi lượt QUÉT nằm NGAY TRÊN DÒNG tiêu đề MÓN HÀNG (GĐ chốt 26/09/2026), không còn băng tin
   riêng ở đầu khối; dưới tiêu đề là dòng badge "nhân viên — số món" dựng bằng JS theo đúng bộ lọc đang bật.
 {% endcomment %}
-<div data-chu-ky="{{ chu_ky }}"></div>
+<div data-chu-ky="{{ chu_ky }}" data-ngay="{{ ngay|date:'Y-m-d' }}" data-hom-nay="{{ hom_nay|date:'Y-m-d' }}"></div>
 
 {% if hd %}{# PHIẾU BÁN vừa quét — 3 cột (GĐ chốt 29/09/2026): HÓA ĐƠN · NHÂN VIÊN + TIỀN · SẢN PHẨM #}
 <section class="cg-the cg-the--hd cg-vao{% if hd.da_huy %} cg-the--hd-huy{% endif %}">
@@ -91,7 +91,7 @@ KHỐI LÀM VIỆC CHECK GOLD V4 (23/09/2026):
 <div class="cg-doi">
   <section class="cg-the cg-the--sp">
     <h2><span class="cg-cham"></span>MÓN HÀNG <span class="cg-dem" id="cg-dem-sp">{{ rows|length }}</span>
-      {% if loi %}<span class="cg-tin cg-tin--dong cg-tin--loi" role="alert" title="{{ loi }}">✕ {{ loi }}</span>
+      {% if loi_tai and not tin %}<span class="cg-tin cg-tin--dong cg-tin--loi" role="alert" title="{{ loi_tai }}">✕ {{ loi_tai }}</span>
       {% elif tin %}<span class="cg-tin cg-tin--dong cg-tin--{{ muc|default:'ok' }}" role="status" title="{{ tin }}">{{ tin }}</span>{% endif %}
       <span class="cg-cong-cu">
         <input id="cg-tim" placeholder="Tìm mã hoặc tên…" autocomplete="off">
@@ -106,7 +106,7 @@ KHỐI LÀM VIỆC CHECK GOLD V4 (23/09/2026):
           {% for e in nhan_vien_ds %}<option value="{{ e.EmpName }}" {% if e.EmpName == nv %}selected{% endif %}>{{ e.EmpName }}</option>{% endfor %}
         </select></label>
       <label class="cg-lenh__o cg-lenh__o--ma"><span>Quét mã sản phẩm hoặc mã hóa đơn</span>
-        <input name="ma" id="cg-ma" autocomplete="off" autofocus placeholder="SCAN MÃ…"><i class="cg-quet-tia"></i></label>
+        <input name="ma" id="cg-ma" autocomplete="off" autofocus placeholder="SCAN MÃ…" maxlength="40"><i class="cg-quet-tia"></i></label>
       <button type="submit" class="cg-lenh__quet">QUÉT</button>
       <button type="button" class="cg-lenh__lam-moi" id="cg-lam-moi" title="Tải lại">⟳</button>
     </form>
@@ -127,6 +127,7 @@ KHỐI LÀM VIỆC CHECK GOLD V4 (23/09/2026):
       </tr>{% endfor %}</tbody>
     </table></div>
     <p class="cg-trong" id="cg-khong-khop" hidden>Không có món nào khớp bộ lọc đang chọn.</p>
+    {% elif loi_tai %}<p class="cg-trong cg-trong--loi" role="alert">{{ loi_tai }}</p>
     {% else %}<p class="cg-trong">Chưa quét món nào ra khỏi tủ trong ngày.</p>{% endif %}
   </section>
 
