@@ -169,6 +169,7 @@ PMV_HIST_BACKUP_RETENTION = env.int("PMV_HIST_BACKUP_RETENTION", default=30)    
 # Đổi 1 dòng trong .env rồi RESET_KHBL.bat là chuyển, KHÔNG phải sửa code.
 # ⚠ Việc backup / kiểm tra / trace / đồng bộ LUÔN nói chuyện với máy KK, không theo cờ này.
 PMV_TARGET = env("PMV_TARGET", default="sandbox")
+POS_CUSTOMER_SEARCH = env.bool("POS_CUSTOMER_SEARCH", default=True)
 
 # CHỐT AN TOÀN — cho phép GHI vào máy KK. MẶC ĐỊNH TẮT.
 # Khi tắt, gateway TỪ CHỐI mọi lệnh ghi có đích là KK dù proc nằm trong allowlist.
@@ -199,3 +200,6 @@ LOGGING = {
 
 # ĐẶT-CỌC: token OA chỉ ở máy chủ; mẫu phải được OA duyệt trước khi gửi.
 DATCOC_OA_ACCESS_TOKEN = env('DATCOC_OA_ACCESS_TOKEN', default='')
+
+# Local KHKT runtime; integration invokes the existing so_cai reconciliation service.
+KHKT_PROJECT_DIR = env('KHKT_PROJECT_DIR', default=str(BASE_DIR.parent / 'KHKT'))

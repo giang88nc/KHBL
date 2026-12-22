@@ -3,7 +3,7 @@
 {% block modal_style %}{% if flow.source_system == 'KHCD' or flow.service == 'PAWN' or flow.service == 'REDEEM' %}--transfer-tone:#b85b65;--transfer-soft:#fff0f1;--transfer-line:#edc9ce;{% elif flow.service == 'DEPOSIT' %}--transfer-tone:#8050b7;--transfer-soft:#f3eafa;--transfer-line:#dec8ef;{% else %}--transfer-tone:#94630b;--transfer-soft:#fff4d6;--transfer-line:#ead49b;{% endif %}{% endblock %}
 {% block modal_body %}
 <link rel="stylesheet" href="{% static 'css/money_flow_transfer.css' %}?v=5">
-<link rel="stylesheet" href="{% static 'css/money_flow_transfer_theme.css' %}?v=8">
+<link rel="stylesheet" href="{% static 'css/money_flow_transfer_theme.css' %}?v=9">
 <div class="transfer-panel{% if instruction %} transfer-panel--qr{% endif %}" {% if request.khbl_mobile_session %}hx-headers='{"X-KHBL-Mobile":"1"}'{% endif %}>
 {% if error %}<p class="mf-pay__error" role="alert">{{ error }}</p>{% endif %}
 {% if instruction %}
@@ -26,10 +26,10 @@
   {% if received_before %}<small>Đã xác minh CK: {{ received_before|tien_tran }} đ · tạo QR cho phần còn lại.</small>{% endif %}
   <section class="transfer-hero"><small>SỐ TIỀN CẦN CHUYỂN</small><strong data-amount-display></strong><span data-amount-words aria-live="polite"></span></section>
   <section class="transfer-bank"><b>{{ selected_bank.bank_name }}</b><strong>{{ selected_bank.bank_number }}</strong><span>{{ selected_bank.bank_user }}</span></section>
-  {% if qr_history %}<section class="transfer-qr-list" aria-label="QR đã tạo">
+  {% if qr_history %}<section class="transfer-qr-list{% if duplicate_qr_ids %} transfer-qr-list--attention{% endif %}" aria-label="QR đã tạo">
     <small class="transfer-qr-list__title">QR đã tạo <button type="button" data-step1-refresh aria-label="Kiểm tra chuyển khoản" title="Kiểm tra chuyển khoản" style="float:right;min-width:44px;min-height:44px;border:0;border-radius:10px;background:#ffffff66;color:inherit"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"/></svg></button></small>
     {% for saved in qr_history %}
-    <div class="transfer-qr-list__row" data-history-id="{{ saved.pk }}">
+    <div class="transfer-qr-list__row{% if saved.pk in duplicate_qr_ids %} is-duplicate{% endif %}" data-history-id="{{ saved.pk }}" {% if saved.pk in duplicate_qr_ids %}data-duplicate-qr="1"{% endif %}>
       <b>{{ saved.bank_name|default:saved.bank_code }}</b><span>{{ saved.bank_account }}</span><strong>{{ saved.amount|tien_tran }} đ</strong>
       {% if saved.status == 'success' %}<span class="transfer-qr-list__status" title="Thành công" aria-label="Thành công">✔️</span>{% else %}<button type="button" class="transfer-qr-list__status" aria-label="Mở lại QR {{ saved.bank_name }} {{ saved.bank_account }} {{ saved.amount|tien_tran }} đồng" title="Mở lại QR" hx-post="{% url 'pos:money_flow_payment' flow.pk method %}" hx-vals='{"reopen_qr":"{{ saved.pk }}"}' hx-target="#modal-root" hx-disabled-elt="this"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h2v2h-2zM21 14v7h-6M12 3v3M12 11h9M3 12h6M12 15v6"/></svg></button>{% endif %}
     </div>
@@ -45,7 +45,7 @@
   <small class="transfer-context">{{ flow.source_bill_code }} · {{ flow.customer_name }}{% if flow.phone_label %} · {{ flow.phone_label }}{% endif %}</small>
 </form>
 {% endif %}
-<script src="{% static 'js/money_flow_transfer.js' %}?v=10"></script>
+<script src="{% static 'js/money_flow_transfer.js' %}?v=11"></script>
 </div>
 {% endblock %}
 {% block modal_foot %}{% if instruction %}<button type="button" class="khbl-btn khbl-btn--outline" hx-get="{% url 'pos:money_flow_payment' flow.pk method %}?edit=1" hx-target="#modal-root">Quay lại</button><a data-qr-save class="khbl-btn khbl-btn--outline" href="{% if request.khbl_mobile_session %}#{% else %}{{ qr_img }}{% endif %}" download="QR-{{ flow.source_bill_code|default:flow.pk }}.png">Lưu hình</a>{% if request.khbl_mobile_session %}<button data-qr-share class="khbl-btn khbl-btn--outline" type="button" hidden>Chia sẻ</button>{% endif %}<button class="khbl-btn khbl-btn--gold" onclick="closeKhblModal()" type="button">XONG</button>{% if request.khbl_mobile_session %}<p data-qr-share-note class="qr-share-note" role="status"></p><script src="{% static 'js/mobile_qr_share.js' %}?v=2"></script>{% endif %}{% else %}<button class="khbl-btn khbl-btn--outline" onclick="closeKhblModal()" type="button">Đóng</button><button class="khbl-btn khbl-btn--gold" form="mf-payment-form" type="submit">Tạo QR</button>{% endif %}{% endblock %}

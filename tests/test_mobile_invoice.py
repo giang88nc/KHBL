@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 from decimal import Decimal
 from unittest.mock import patch,MagicMock
@@ -12,11 +13,32 @@ from apps.pmv import gateway as G
 
 def source(kind='gold_bill_retail'):
     row=dict(TrnID='T1',BillCode='B1',CustID='C1',EmpID='E1',Status='C',CashPay=Decimal(4321000),CardPay=Decimal(0))
-    if kind=='gold_bill_retail':row.update(PayAmount=Decimal(4321000),Desc3='{"keep":1}',IsDel='0',TienKhachTraThuc=Decimal(0),TienTraLai=Decimal(0))
+    if kind=='gold_bill_retail':row.update(TrnDate=dt.datetime(2026,10,1),PayAmount=Decimal(4321000),Desc3='{"keep":1}',IsDel='0',TienKhachTraThuc=Decimal(0),TienTraLai=Decimal(0))
     else:row.update(TienCoc=Decimal(4321000),Description='{"notes":[],"promise":"2026-10-10","estimate":"14620000","keep":1}')
     return row
 
 class InvoiceLogicTests(SimpleTestCase):
+    def test_classification_button_enabled_for_finalized_old_invoice(self):
+        import re
+        from django.template.loader import render_to_string
+        html=render_to_string('pos/_ban_foot.html',{'phieu_chot':True,'khoa_ngay_cu':True,
+            'co_don':True,'g':{'trn_id':'T1','bill_code':'B1'}})
+        button=re.search(r'<button[^>]*aria-label="Phân loại hóa đơn"[^>]*>',html).group()
+        self.assertNotRegex(button,r'\sdisabled(?:\s|=|>)')
+        self.assertIn(reverse('pos:ban_phan_loai'),button)
+
+    def test_retail_tender_write_does_not_touch_desc3(self):
+        row=source();cols=I.columns('gold_bill_retail')
+        cn=MagicMock();cur=cn.cursor.return_value;cur.rowcount=1
+        cur.fetchall.return_value=[tuple(row[c] for c in cols)]
+        cur.fetchone.side_effect=[None,(Decimal(4500000),Decimal(179000))]
+        with patch.object(G,'_connect_dich',return_value=cn),patch('apps.pmv.models.PmvState.get',return_value='0'):
+            tender,change=G.pmv_retail_tender_update('T1','B1',I.stamp(row),Decimal(4500000),target='sandbox')
+        self.assertEqual((tender,change),(4500000,179000))
+        updates=[call.args[0] for call in cur.execute.call_args_list if call.args[0].startswith('UPDATE')]
+        self.assertEqual(updates,['UPDATE TRN_RT_BUYSELL SET TienKhachTraThuc=?,TienTraLai=? WHERE TrnID=? AND BillCode=?'])
+        cn.commit.assert_called_once()
+
     def test_desktop_stage_uses_mobile_rules_and_applies_fresh_stamp(self):
         row=source();posted={'channel':'online','social':'Zalo','customer_hold':'1',
             'is_wedding':'1','wedding':'2026-10-10','tender':'4500000','note':'Khách hẹn lấy'}
@@ -113,10 +135,43 @@ class InvoiceLogicTests(SimpleTestCase):
                     cn.commit.assert_called_once()
 
 class InvoiceViewTests(TestCase):
+    def test_finalized_invoice_classification_saves_at_any_date(self):
+        from apps.pos.models import MobileOrderMetadata
+        self.client.force_login(self.user)
+        session=self.client.session
+        session['phieu']={'trn_id':'T1','bill_code':'B1','status':'C','ban':[],'doi':[],
+                         'cust':{'id':'C1','name':'Khách thử'}}
+        session.save()
+        url=reverse('pos:ban_phan_loai')
+        for day in (dt.date(2025,1,1),dt.date(2026,9,21),timezone.localdate()):
+            with self.subTest(day=day):
+                MobileOrderMetadata.objects.filter(pk='T1').delete()
+                row={**source(),'TrnDate':day,'TrnTime':'10:00:00'}
+                def read(sql, *args, **kwargs):
+                    return [row] if kwargs.get('tag')=='mobile-order-one' else []
+                with patch.object(I,'load_retail',return_value=row),patch.object(I,'retail_quantity',return_value=3), \
+                        patch.object(G,'pmv_read',side_effect=read),patch.object(G,'pmv_invoice_update') as write, \
+                        patch('apps.pos.mobile_order_items.sync_items'):
+                    response=self.client.get(url)
+                    self.assertContains(response,'id="mobile-invoice-form"')
+                    self.assertFalse(MobileOrderMetadata.objects.filter(pk='T1').exists())
+                    token=signing.dumps({'trn':'T1','bill':'B1','user':self.user.pk,'stamp':I.stamp(row)},salt='retail-invoice')
+                    response=self.client.post(url,{'version':token,'channel':'online','social':'Zalo',
+                        'is_wedding':'1','wedding':'2026-12-10','wedding_note':'Hẹn giao'})
+                    self.assertContains(response,'Đã lưu thông tin phân loại phiếu')
+                    meta=MobileOrderMetadata.objects.get(pk='T1')
+                    self.assertEqual((meta.trn_date,meta.channel,meta.social,meta.wedding),(day,'online','Zalo',True))
+                    self.assertContains(self.client.get(url),'value="online" checked')
+                    self.client.post(url,{'version':token,'channel':'store','is_wedding':'0'})
+                    meta.refresh_from_db()
+                    self.assertEqual((meta.channel,meta.social,meta.wedding),('store','',False))
+                    write.assert_not_called()
+
     def setUp(self):
         self.user=get_user_model().objects.create_superuser('invoice-admin',password='test')
         self.flow=MoneyFlow.objects.create(direction='IN',source_system='KHBL',source_type='gold_bill_retail',source_id='T1',source_bill_code='B1',service='RETAIL',business_date=timezone.localdate())
     def test_get_read_only_and_post_bound_to_user_and_flow(self):
+        self.flow.business_date=dt.date(2026,9,30);self.flow.save(update_fields=['business_date'])
         row=source();client=MagicMock();client.query.return_value=[]
         with patch.object(I,'load',return_value=row),patch.object(G,'pmv_read',return_value=[]),patch.object(G,'pmv_invoice_update') as write:
             req=RequestFactory().get('/');req.user=self.user
@@ -127,7 +182,7 @@ class InvoiceViewTests(TestCase):
             token=signing.dumps({'flow':self.flow.pk,'user':self.user.pk,'stamp':I.stamp(row)},salt='mobile-invoice')
             req=RequestFactory().post('/',{'version':token,'tender':'4500000'});req.user=self.user
             response=I.popup(req,self.flow.pk)
-            self.assertContains(response,'Đã lưu xác nhận tiền')
+            self.assertContains(response,'Đã lưu thông tin hóa đơn')
             self.assertContains(response,'closeKhblModal()')
             self.assertContains(response,'money-flow-reconciled')
             write.assert_called_once()
@@ -143,6 +198,8 @@ class InvoiceViewTests(TestCase):
             'cust':{'id':'C1','name':'Khách thử'},'ban':[{'row':{'ProductCode':'P1'},'tien':'4321000'}],
             'doi':[],'emp':'E1'}
         session.save();row=source()
+        from apps.pos.models import MobileOrderMetadata
+        MobileOrderMetadata.objects.create(trn_id='T1',bill_code='B1',trn_date='2026-10-01')
         url=reverse('pos:ban_phan_loai')
         with patch.object(I,'load_retail',return_value=row),patch.object(I,'retail_quantity',return_value=3),\
              patch.object(G,'pmv_read',return_value=[]),patch.object(G,'pmv_invoice_update') as write:
@@ -153,9 +210,29 @@ class InvoiceViewTests(TestCase):
             token=signing.dumps({'trn':'T1','bill':'B1','user':self.user.pk,'stamp':I.stamp(row)},salt='retail-invoice')
             response=self.client.post(url,{'version':token,'channel':'online','social':'Zalo',
                 'is_wedding':'1','wedding':'2026-10-10','tender':'4500000','note':'Khách hẹn lấy'})
-        self.assertContains(response,'sẽ ghi vào PMV khi THANH TOÁN')
-        self.assertEqual(self.client.session['phieu']['invoice_info']['channel'],'online')
+        self.assertContains(response,'Đã lưu thông tin')
+        meta=MobileOrderMetadata.objects.get(pk='T1')
+        self.assertEqual((meta.channel,meta.social,meta.wedding_date),('online','Zalo',dt.date(2026,10,10)))
         write.assert_not_called()
+
+    def test_money_in_retail_metadata_saves_mysql_without_desc3_write(self):
+        from apps.pos.models import MobileOrderMetadata
+        meta=MobileOrderMetadata.objects.create(trn_id='T1',bill_code='B1',trn_date='2026-10-01')
+        row=source()
+        with patch.object(I,'load',return_value=row),patch.object(G,'pmv_read',return_value=[]),\
+             patch.object(G,'pmv_invoice_update') as old_write,patch.object(G,'pmv_retail_tender_update') as tender_write:
+            token=signing.dumps({'flow':self.flow.pk,'user':self.user.pk,'stamp':I.stamp(row),
+                'metadata_at':meta.updated_at.isoformat()},salt='mobile-invoice')
+            req=RequestFactory().post('/banle/mobile/invoice/1/',{'version':token,'channel':'online','social':'Facebook',
+                'customer_hold':'1','customer_hold_note':'hẹn lấy','is_wedding':'1','wedding':'2026-11-10',
+                'wedding_note':'gửi hình sau','tender':'0'});req.user=self.user;req.session={}
+            response=I.popup(req,self.flow.pk)
+        self.assertContains(response,'Đã lưu')
+        meta.refresh_from_db()
+        self.assertEqual((meta.channel,meta.social,meta.customer_hold,meta.wedding_date),
+            ('online','Facebook',True,dt.date(2026,11,10)))
+        self.assertEqual((meta.customer_hold_note,meta.wedding_note),('hẹn lấy','gửi hình sau'))
+        old_write.assert_not_called();tender_write.assert_not_called()
 
 
 class XacNhanTienMatGhiMoneyFlowTests(TestCase):
@@ -171,3 +248,32 @@ class XacNhanTienMatGhiMoneyFlowTests(TestCase):
         ghi_tien_khach(f, Decimal(2900000), Decimal(1000))
         f.refresh_from_db()
         self.assertEqual((f.cus_cash, f.cus_change), (Decimal(2900000), Decimal(1000)))
+
+
+class PopupCamDoSnapshotNullTests(TestCase):
+    """25/09/2026: phiên cầm đồ có customer_snapshot = "null" làm popup HĐ nổ, chỉ hiện lỗi và KHÔNG cho lưu."""
+
+    def test_snapshot_null_van_mo_duoc_popup_va_cho_luu(self):
+        from decimal import Decimal
+        from unittest.mock import patch
+        from django.contrib.auth import get_user_model
+        from apps.pos.models import MoneyFlow
+        from django.conf import settings
+        u = get_user_model().objects.create_superuser('cd-popup', password='x')
+        self.client.force_login(u)
+        self.client.cookies['khbl_mobile_session'] = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        f = MoneyFlow.objects.create(direction='IN', service='PAWN', source_system='KHCD',
+                                     source_type='cd_loan_log', source_id='77', source_group_id='9',
+                                     source_bill_code='26-09-25-000001', business_date='2026-09-25',
+                                     expected_amount=1000, cash_amount=1000, customer_name='Chị Hòa')
+        row = {'id': 5, 'amount': Decimal(1000), 'cashPay': Decimal(1000), 'cardPay': Decimal(0),
+               'channel': 'CASH', 'reconciliation_state': 'RECORDED', 'request_key': 'k',
+               'employee_id': 'EMP1', 'phone': '0900000000', 'customer_snapshot': 'null'}
+        with patch('apps.pos.mobile_invoice.pawn_load', return_value=(row, Decimal(1000), Decimal(0), Decimal(1000))), \
+                patch('apps.pos.quyen.chan', return_value=None):
+            r = self.client.get(f'/banle/mobile/invoice/{f.pk}/', HTTP_HOST='127.0.0.1')
+        self.assertEqual(r.status_code, 200)
+        h = r.content.decode()
+        self.assertNotIn('Chưa đọc/lưu được nguồn PMV', h)
+        self.assertTrue(r.context['can_save'])                    # nút lưu vẫn bật
+        self.assertEqual(r.context['party']['CustName'], 'Chị Hòa')

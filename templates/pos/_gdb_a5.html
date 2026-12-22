@@ -18,7 +18,7 @@ Bố cục (vị trí %, cỡ chữ pt) từng khối data-gdb="…" do apps/pos
         <thead><tr><th>#</th><th>Mã SP</th><th>Tên sản phẩm</th><th>Vàng</th><th>TL vàng</th><th>TL hột</th><th>Đ.Giá</th><th>Công</th><th>Thành tiền</th></tr></thead>
         <tbody>
           {% for x in lines %}
-          <tr><td>{{ forloop.counter }}</td><td class="mono">{{ x.ProductCode|default:"—" }}</td><td>{{ x.ProductDesc }}</td><td>{{ x.GoldLabel|default:x.GoldCode|default:"—" }}</td><td>{{ x.tl_text|default:"—" }}</td><td>0</td><td class="num">{{ x.rate|don_gia }}</td><td class="num">{% if x.task %}{{ x.task|don_gia }}{% else %}0{% endif %}</td><td class="num"><b>{{ x.amount|tien_tran }}</b></td></tr>
+          <tr><td>{{ forloop.counter }}</td><td class="mono">{{ x.ProductCode|default:"—" }}</td><td><span class="gdb-a5__product-name">{{ x.ProductDesc }}</span></td><td>{{ x.GoldLabel|default:x.GoldCode|default:"—" }}</td><td>{{ x.tl_text|default:"—" }}</td><td>{{ x.tl_hot_text|default:"0" }}</td><td class="num">{{ x.rate|don_gia }}</td><td class="num">{% if x.task %}{{ x.task|don_gia }}{% else %}0{% endif %}</td><td class="num"><b>{{ x.amount|tien_tran }}</b></td></tr>
           {% empty %}
           <tr><td colspan="9" class="gdb-a5__empty">Không có món hàng chi tiết</td></tr>
           {% endfor %}

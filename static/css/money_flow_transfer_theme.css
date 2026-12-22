@@ -69,3 +69,9 @@
 .qr-export-preview{position:fixed;inset:0;z-index:25000;display:flex;flex-direction:column;align-items:center;gap:12px;overflow:auto;padding:calc(18px + env(safe-area-inset-top)) 18px calc(18px + env(safe-area-inset-bottom));background:#f6f5f1;color:#30291e;box-sizing:border-box}
 .qr-export-preview h2{font-size:20px;margin:0}.qr-export-preview p{max-width:380px;text-align:center;line-height:1.5;font-size:14px;margin:0}.qr-export-preview img{display:block;width:min(100%,360px);height:auto;flex-shrink:0;border-radius:16px;-webkit-touch-callout:default!important;user-select:auto!important;-webkit-user-select:auto!important}
 .qr-export-preview button{min-height:44px;width:min(100%,360px);flex-shrink:0;border:0;border-radius:12px;background:#94630b;color:white;font-size:15px;padding:12px}
+.transfer-qr-list--attention{border:2px solid #d88b12}
+.transfer-qr-list--attention .transfer-qr-list__title{color:#935607;font-weight:800}
+.transfer-qr-list__row.is-duplicate{padding:7px 4px;border:2px solid #d88b12;border-radius:8px;background:#fff1c4;box-shadow:0 0 0 2px #d88b1220;animation:transfer-duplicate-pulse .8s ease-in-out 3}
+.transfer-qr-list__row.is-duplicate .transfer-qr-list__status{background:#d88b12;color:#fff;outline:2px solid #fff}
+@keyframes transfer-duplicate-pulse{50%{background:#ffe08a;box-shadow:0 0 0 4px #d88b1235}}
+@media(prefers-reduced-motion:reduce){.transfer-qr-list__row.is-duplicate{animation:none}}

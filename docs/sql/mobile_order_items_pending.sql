@@ -1,0 +1,5 @@
+-- Upgrade bằng Django migration 0054 (đã áp dụng).
+-- Cờ bền vững cho job nền đồng bộ chi tiết SP của đơn mới, không chặn popup Lưu.
+-- Nếu quản lý schema thủ công, chạy một lần:
+-- ALTER TABLE mobile_order_metadata ADD COLUMN items_sync_pending BOOLEAN NOT NULL DEFAULT FALSE;
+-- CREATE INDEX mobile_order_pending ON mobile_order_metadata(items_sync_pending);

@@ -1,19 +1,19 @@
 /* 📱 GỬI SMS · PHIẾU ĐẶT CỌC (GĐ chốt 19/09/2026) — popup 90% màn hình, 2 cột DS CHỌN / DS CHỜ. Tệp riêng. */
-.dcsms{display:flex;flex-direction:column;gap:8px;height:100%;min-height:0}
-.dcsms__mau{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;padding:6px 10px;border:1px dashed var(--gold-300);
+.dcsms{display:flex;flex-direction:column;gap:4px;height:100%;min-height:0}
+.dcsms__mau{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 5px;padding:4px 5px;border:1px dashed var(--gold-300);
   border-radius:6px;background:var(--gold-100);font-size:12px;color:var(--ink-600)}
 .dcsms__mau code{font-size:11.5px}
 .dcsms__warn{color:var(--flame-500, #B3402A);font-style:normal}
 .dcsms__ok{padding:6px 10px;border-radius:6px;background:#EAF3EC;border:1px solid #BFDCC7;color:#2E7D46;font-size:12.5px}
-.dcsms__cot2{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px;flex:1 1 auto;min-height:0}
-.dcsms__cot{display:flex;flex-direction:column;gap:6px;min-height:0;border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--surface, #fff)}
+.dcsms__cot2{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:5px;flex:1 1 auto;min-height:0}
+.dcsms__cot{display:flex;flex-direction:column;gap:4px;min-height:0;border:1px solid var(--line);border-radius:8px;padding:5px;background:var(--surface, #fff)}
 .dcsms__head h3{margin:0;font-size:14px;letter-spacing:.05em;color:var(--gold-700)}
 .dcsms__head small{font-weight:400;color:var(--ink-600);letter-spacing:0;margin-left:6px}
-.dcsms__loc{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:flex-end}
+.dcsms__loc{display:flex;flex-wrap:wrap;gap:4px;align-items:flex-end}
 .dcsms__loc label{display:grid;gap:2px;font-size:11px;color:var(--ink-600)}
 .dcsms__loc .khbl-input,.dcsms__loc .khbl-select{font-size:12px;padding:4px 6px}
 .dcsms__tim{flex:1 1 160px}
-.dcsms__bang{display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:0;margin:0}
+.dcsms__bang{display:flex;flex-direction:column;gap:4px;flex:1 1 auto;min-height:0;margin:0}
 .dcsms__cuon{flex:1 1 auto;min-height:0;overflow:auto;border-top:1px solid var(--line)}
 .dcsms__cuon .pg-tb{font-size:12px}
 .dcsms__cuon thead th{position:sticky;top:0;z-index:1}
@@ -23,7 +23,7 @@
 .dcsms__tin--sent,.dcsms__tin--delivered,.dcsms__tin--seen{background:#EAF3EC;color:#2E7D46}
 .dcsms__tin--failed,.dcsms__tin--failed_permanent{background:#FBEAE6;color:#B3402A}
 .dcsms__nd{white-space:nowrap}
-.dcsms__chan{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;padding-top:6px;border-top:1px dashed var(--line)}
+.dcsms__chan{display:flex;justify-content:space-between;align-items:flex-end;gap:4px;padding-top:4px;border-top:1px dashed var(--line)}
 .dcsms__chan label{display:grid;gap:2px;font-size:11px;color:var(--ink-600)}
 .dcsms__huy{padding:2px 8px;font-size:11.5px}
 @media (max-width:900px){.dcsms__cot2{grid-template-columns:1fr}}
@@ -59,3 +59,7 @@
 .dcsms__nut-cot{white-space:nowrap;text-align:right}
 .dcsms__nut{padding:2px 8px;font-size:11.5px;margin-left:4px}
 .dcsms__nut--xoa{color:#B3402A;border-color:#E8B9AE}
+
+/* Phiếu sẵn sàng trước ngày hẹn: nhãn cảnh báo, vẫn cho nhân viên chủ động tạo SMS. */
+.dcsms__chua-hen{background:var(--flame-50,#fff3f1)}
+.dcsms__muc--chua-hen{background:var(--flame-100,#fbeae6);color:var(--flame-600,#b3402a)}

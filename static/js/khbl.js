@@ -14,11 +14,50 @@
   }
 
   /* ---------- ô quét: đếm ký tự + nhận diện đầu đọc ---------- */
+  // Riêng VÀNG BÁN: chỉ giữ phần đang nhập SAU khi HTMX đã lấy mã gửi đi.
+  // OOB có thể thay cả form giữa hai phím, trước cả afterSettle.
+  var productSelector = "form.pg-scan input[name=ma]";
+  var productPending = null, productDraft = new WeakSet();
+  document.addEventListener("htmx:oobBeforeSwap", function (e) {
+    if (e.target.id !== "pos-ban") return;
+    var old = e.target.querySelector(productSelector);
+    if (!productDraft.has(old) || !old.value || (old !== document.activeElement && !productPending)) return;
+    var next = e.detail.fragment.querySelector(productSelector);
+    if (!next || next.disabled) return;
+    next.value = old.value;
+    next.setSelectionRange(old.selectionStart, old.selectionEnd);
+    productDraft.add(next);
+  });
   function bindScan(root) {
     root.querySelectorAll(".khbl-scan__in:not([data-scan])").forEach(function (el) {
       el.dataset.scan = "1";
       var dots = el.closest(".khbl-scan") ? el.closest(".khbl-scan").querySelector(".khbl-scan__dots") : null;
       var last = 0, fast = 0, timer = null;
+      var product = el.name === "ma" && el.closest("form.pg-scan");
+      if (product) product.addEventListener("htmx:beforeSend", function (e) {
+        var pending = productPending = { value: el.value, waiting: 0 };
+        productDraft.delete(el);
+        clearTimeout(timer);
+        fast = last = 0;
+        el.value = "";
+        paint();
+        e.detail.xhr.addEventListener("loadend", function () {
+          if (productPending !== pending) return;
+          productPending = null;
+          // Khi lỗi mạng, không tự gửi lại vì chưa biết server đã nhận chưa.
+          if (el.isConnected && !el.value && !e.detail.successful) {
+            el.value = pending.value;
+            if (document.activeElement === el) el.select();
+            paint();
+          }
+          if (pending.waiting) {
+            var current = document.querySelector(productSelector);
+            var kept = pending.waiting === 1 && current && !current.disabled && current.value === pending.next;
+            showToast(kept ? "Mã tiếp theo chưa gửi. Kiểm tra phiếu và nhấn Enter để xác nhận." :
+              "Còn mã chưa gửi. Kiểm tra phiếu và quét lại các mã còn thiếu.", "warning");
+          }
+        }, { once: true });
+      });
 
       function paint() {
         if (!dots) return;
@@ -29,17 +68,37 @@
       }
       el.addEventListener("input", function (e) {
         var now = e.timeStamp || 0;
-        if (now - last < 50) { fast++; } else if (last) { fast = 0; }
+        if (product) {
+          // Chỉ tự nộp một lượt gõ nhanh từ đầu ô. Sửa tay/dán mã cần Enter.
+          productDraft.add(el);
+          var length = el.value.length;
+          var typed = !e.isComposing && (!e.inputType || e.inputType === "insertText") && el.selectionStart === length;
+          fast = typed && (length === 1 || (fast && length === fast + 1 && now - last < 50)) ? length : 0;
+        } else if (now - last < 50) { fast++; } else if (last) { fast = 0; }
         last = now;
         paint();
         // đầu đọc mã vạch gõ rất nhanh; nếu nó không tự gửi Enter thì tự nộp sau 120ms im lặng
         if (timer) clearTimeout(timer);
         if (fast >= 3 && el.value.trim().length >= 6) {
-          timer = setTimeout(function () { submitScan(el); }, 120);
+          var code = el.value;
+          timer = setTimeout(function () { if (!product || el.value === code) send(); }, 120);
         }
       });
+      function send() {
+        if (product && (!el.isConnected || el.disabled || !el.value.trim())) return;
+        if (product && productPending) {
+          productPending.waiting++;
+          productPending.next = el.value;
+          if (document.activeElement === el) el.select();
+          return;
+        }
+        submitScan(el);
+      }
       el.addEventListener("keydown", function (e) {
-        if (e.key === "Enter") { e.preventDefault(); if (timer) clearTimeout(timer); submitScan(el); }
+        if (e.key !== "Enter" || (product && e.isComposing)) return;
+        e.preventDefault();
+        clearTimeout(timer);
+        if (!product || !e.repeat) send();
       });
       paint();
     });
@@ -282,6 +341,7 @@
     var msg = form.querySelector("#kh-qr-msg"), preview = form.querySelector("#kh-qr-preview");
     var btn = form.querySelector("#kh-qr-btn"), discard = form.querySelector("#kh-qr-discard");
     var more = form.querySelector("#kh-qr-more");
+    var imageInput = form.querySelector("#kh-qr-photo");
     var save = modal.querySelector('button[type="submit"][form="kh-form"]');
     var fields = [["f-ten", "ho_ten", "Họ tên"], ["f-cccd", "cmnd", "CCCD"],
       ["f-sinh", "ngay_sinh", "Ngày sinh"], ["f-gt", "gioi_tinh", "Giới tính"],
@@ -313,7 +373,7 @@
       // Ghi cả giá trị trống, tránh giữ thông tin của thẻ quét trước.
       fields.forEach(function (f) { form.querySelector("#" + f[0]).value = d[f[1]]; });
       lastRaw = raw; lastValues = values(); block(false);
-      form.elements.CMND.dispatchEvent(new Event("input", {bubbles:true}));
+      if (form.elements && form.elements.CMND) form.elements.CMND.dispatchEvent(new Event("input", {bubbles:true}));
       message("Đã điền thông tin từ thẻ. " + (d.canh_bao.length ? "Cần kiểm tra: " + d.canh_bao.join(" · ") : "Kiểm tra lại trước khi lưu khách."),
         d.canh_bao.length ? "warn" : "jade");
     }
@@ -411,6 +471,41 @@
       if (pending && pending.raw === el.value.trim() && pending.values === values()) apply(pending.data, pending.raw);
       else process(true);
     });
+    if (imageInput) imageInput.addEventListener("change", async function () {
+      var storedRaw = imageInput._cameraQrText || "";
+      imageInput._cameraQrText = "";
+      var file = imageInput.files && imageInput.files[0];
+      if (!file && !storedRaw) return;
+      var serial = ++requestSerial;
+      stopTimer(); clearPreview(); block(true);
+      message(storedRaw ? "Đã nhận mã QR từ Camera; đang phân tích CCCD…" : "Đang đọc mã QR từ ảnh điện thoại…", "warn");
+      try {
+        var raw = storedRaw;
+        if (!raw) {
+          var body = new FormData(); body.append("image", file, file.name);
+          var csrf = form.querySelector('[name="csrfmiddlewaretoken"]');
+          var response = await fetch(imageInput.dataset.analyzeImageUrl, {
+            method: "POST", credentials: "same-origin", cache: "no-store", body: body,
+            headers: { "Accept": "application/json", "X-CSRFToken": csrf ? csrf.value : "" }
+          });
+          var result = await response.json().catch(function () { return {}; });
+          if (!response.ok) throw new Error(result.error || "Không đọc được mã QR trong ảnh.");
+          raw = result.raw || "";
+        }
+        if (serial !== requestSerial || !el.isConnected) return;
+        if (/^000201/.test(raw)) throw new Error('Ảnh có QR ngân hàng, không phải QR CCCD. Hãy chọn ở ô QR chuyển khoản.');
+        el.value = raw;
+        if (!el.value) throw new Error("Ảnh không có dữ liệu QR.");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        process(true);
+      } catch (err) {
+        if (serial === requestSerial && el.isConnected) {
+          block(false); message(err.message || "Không đọc được mã QR trong ảnh.", "flame");
+        }
+      } finally {
+        imageInput.value = "";
+      }
+    });
     discard.addEventListener("click", function () {
       requestSerial++; scanGroup = []; compareMode = false;
       if (more) more.hidden = true;
@@ -448,12 +543,14 @@
     var capture = dialog.querySelector("[data-camera-capture]");
     var retake = dialog.querySelector("[data-camera-retake]");
     var use = dialog.querySelector("[data-camera-use]");
-    var stream = null, target = null, blob = null, shotUrl = "";
+    var stream = null, target = null, blob = null, shotUrl = "", cameraEpoch = 0;
+    var cameraSession = window.KHBLCameraSession && window.KHBLCameraSession.create({owner:form,active:function(){return dialog.open;},onStop:closeCamera});
 
     function stopStream() {
+      cameraEpoch++; if (cameraSession) cameraSession.stop();
       if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
       stream = null;
-      if (video) video.srcObject = null;
+      if (video) { if(video.srcObject && video.srcObject.getTracks)video.srcObject.getTracks().forEach(function(track){track.stop();}); video.pause(); video.srcObject = null; }
     }
     function revokeShot() {
       if (shotUrl) URL.revokeObjectURL(shotUrl);
@@ -481,11 +578,13 @@
     area.querySelectorAll("[data-photo-input]").forEach(function (inp) {
       inp.dataset.anh = "1";
       inp.addEventListener("change", function () {
+        inp.removeAttribute("capture");
         var f = inp.files && inp.files[0];
         if (!f) return;
         if (!inp._capturedFile || inp._capturedFile.name !== f.name) { inp._capturedFile = null; ghiChu(inp, ""); }
         showFile(inp, f);
       });
+      inp.addEventListener("cancel",function(){inp.removeAttribute("capture");});
     });
     // ✂ thẻ đã tách (khblKhCatNhan) đặt tệp bằng code → không có 'change' → nhận qua sự kiện riêng: xem trước + ghi chú
     area.addEventListener("khbl:anh-dat", function (e) {
@@ -502,6 +601,7 @@
     });
 
     function cameraError(err) {
+      stopStream();
       var text = "Không mở được camera. Bạn vẫn có thể dùng Chọn tệp.";
       if (err && err.name === "NotAllowedError") text = "Camera chưa được cấp quyền. Hãy cho phép camera rồi thử lại.";
       else if (err && err.name === "NotFoundError") text = "Không tìm thấy camera trên thiết bị.";
@@ -511,7 +611,9 @@
       capture.disabled = true;
     }
     async function openStream() {
+      if (!dialog.open || document.hidden || !form.isConnected) return;
       stopStream(); revokeShot(); blob = null;
+      var epoch = cameraEpoch;
       video.hidden = false; shot.hidden = true;
       capture.hidden = false; capture.disabled = true; retake.hidden = true; use.hidden = true;
       msg.textContent = "Đang mở camera…"; msg.style.color = "var(--ink-600)";
@@ -520,17 +622,19 @@
       }
       var wanted = target;
       try {
-        var opened = await navigator.mediaDevices.getUserMedia({
+        var constraints = {
           audio: false,
           video: { facingMode: { ideal: wanted.closest("[data-photo]").dataset.facing || "environment" } }
-        });
-        if (!dialog.open || target !== wanted) {
+        };
+        var opened = await (cameraSession ? cameraSession.request(constraints) : navigator.mediaDevices.getUserMedia(constraints));
+        if (epoch !== cameraEpoch || document.hidden || !form.isConnected || !dialog.open || target !== wanted) {
           opened.getTracks().forEach(function (track) { track.stop(); }); return;
         }
         stream = opened; video.srcObject = stream;
         await video.play();
+        if (epoch !== cameraEpoch || document.hidden || !dialog.open) return;
         capture.disabled = false; msg.textContent = "Đặt ảnh ngay ngắn trong khung rồi bấm Chụp.";
-      } catch (err) { cameraError(err); }
+      } catch (err) { if (epoch === cameraEpoch && dialog.open) cameraError(err); }
     }
 
     area.querySelectorAll("[data-chup]").forEach(function (button) {
@@ -538,7 +642,7 @@
         var card = button.closest("[data-photo]");
         target = card.querySelector("[data-photo-input]");
         title.textContent = "Chụp " + (card.dataset.label || "ảnh").toLowerCase();
-        if (typeof dialog.showModal !== "function") { target.click(); return; }
+        if (typeof dialog.showModal !== "function" || document.querySelector('meta[name="khbl-camera-live"][content="external"]')) { target.setAttribute('capture',card.dataset.facing || 'environment');target.click();return; }
         dialog.showModal(); openStream();
       });
     });
@@ -546,6 +650,7 @@
       button.addEventListener("click", closeCamera);
     });
     dialog.addEventListener("cancel", function (e) { e.preventDefault(); closeCamera(); });
+    dialog.addEventListener("close", stopStream);
     dialog.addEventListener("click", function (e) { if (e.target === dialog) closeCamera(); });
     capture.addEventListener("click", function () {
       if (!stream || !video.videoWidth || !video.videoHeight) return;
@@ -633,6 +738,14 @@
     bindToast(root);
     // KHÔNG cướp focus khi vừa có lỗi cần chú ý (khblFocusLoi đã đặt focus vào ô thiếu)
     var f = root.querySelector("[data-autofocus]");
+    if (f && f.name === "ma" && f.closest("form.pg-scan")) {
+      if (f.dataset.scanFocused) return;
+      f.dataset.scanFocused = "1";
+      if (productDraft.has(f)) {
+        if (!document.querySelector(".khbl-loi-nhay")) f.focus();
+        return;
+      }
+    }
     if (f && !document.querySelector(".khbl-loi-nhay")) { try { f.focus(); f.select && f.select(); } catch (_) {} }
   };
   document.addEventListener("DOMContentLoaded", function () { window.khblBind(document); batDongHo(); batCanhBaoGia(); });
@@ -653,7 +766,8 @@
     var a = document.activeElement;
     if (!a || !a.matches || !a.matches("input, select, textarea")) { giu = null; return; }
     var src = e.detail && e.detail.elt;
-    if (src === a) { giu = null; return; }                       // ô gợi ý / lọc tự gửi → để yên
+    // Form quét phát khbl:scan thay cho input. Mã vừa gửi không phải nội dung đang gõ.
+    if (src === a || (a.name === "ma" && a.closest("form.pg-scan"))) { giu = null; return; }
     var ev = e.detail && e.detail.requestConfig && e.detail.requestConfig.triggeringEvent;
     giu = { el: a, id: a.id, name: a.name, form: a.closest("form") && a.closest("form").className, value: a.value, pos: a.selectionStart, end: a.selectionEnd,
             la_nguon: !!(src && src.contains && src.contains(a) && ev && ev.target === a) };

@@ -618,3 +618,22 @@ body{background:transparent}
 /* Lớp phủ: màn hình kín thẻ thì nhịp SỰ KIỆN mọc ở đây — trên nội dung, DƯỚI popup (.cg-lop z-index 50), không chặn
    chuột/tiêu điểm; multiply để vòng màu đè lên chữ mà chữ vẫn đọc được. */
 .cg-lan-tren{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:40;mix-blend-mode:multiply}
+
+/* ── 23/12/2026 (GĐ chốt): popup danh sách hiện HẾT phiếu, kể cả NHÁP / ĐÃ HỦY — nhìn là phân biệt ──
+   ĐÃ HỦY: nền sọc đỏ nhạt + vạch đỏ bên trái + mờ + gạch ngang mã/tiền.
+   NHÁP: nền sọc cam nhạt + vạch cam ĐỨT bên trái + chữ nghiêng. Nháp đã xóa = nháp + gạch ngang + mờ hơn. */
+.cg-bang tbody tr.cg-dong--huy{background:repeating-linear-gradient(135deg,#FCF1EF 0 6px,#fff 6px 12px);
+  box-shadow:inset 3px 0 0 var(--do);opacity:.62}
+.cg-bang tbody tr.cg-dong--huy .mono,.cg-bang tbody tr.cg-dong--huy .cg-so{text-decoration:line-through;text-decoration-color:var(--do)}
+.cg-bang tbody tr.cg-dong--nhap{background:repeating-linear-gradient(135deg,#FDF6E8 0 6px,#fff 6px 12px);font-style:italic}
+.cg-bang tbody tr.cg-dong--nhap td:first-child{border-left:3px dashed var(--cam)}
+.cg-bang tbody tr.cg-dong--xoa{opacity:.62}
+.cg-bang tbody tr.cg-dong--xoa .mono,.cg-bang tbody tr.cg-dong--xoa .cg-so{text-decoration:line-through;text-decoration-color:var(--cam)}
+.cg-bang tbody tr.cg-dong--huy:hover,.cg-bang tbody tr.cg-dong--nhap:hover{opacity:1}
+.cg-tt--N{background:#FDF6E8;border:1px dashed var(--cam);color:var(--cam);font-style:italic}
+.cg-chip .cg-chip--nhap{background:#FDF6E8;border:1px dashed var(--cam);color:var(--cam)}
+.cg-chip .cg-chip--huy{background:#FCF1EF;border-color:var(--do);color:var(--do)}
+.cg-phan-trang{display:flex;align-items:center;justify-content:center;gap:8px;margin:2px 0 4px;font-size:12.5px}
+.cg-phan-trang button{font:inherit;padding:2px 10px;border:1px solid var(--line);border-radius:7px;background:#fff;
+  color:var(--gold-700);cursor:pointer}
+.cg-phan-trang button:disabled{opacity:.4;cursor:default}

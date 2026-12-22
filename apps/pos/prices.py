@@ -1,4 +1,4 @@
-"""Giá MySQL là nguồn sử dụng; lưu trực tiếp độc lập với đồng bộ PMV."""
+"""Lưu giá MySQL chính trước, đồng bộ các loại đã chọn lên KK."""
 import hashlib
 import json
 import logging
@@ -84,7 +84,7 @@ def page_data():
         'prices': rows, 'price_history': history,
         'price_updated_at': max((r['effective_at'] for r in rows), default=None),
         'last_batch': PriceBatch.objects.first(),
-        'sync_target': gateway.dich_hien_tai(),
+        'sync_target': 'kk',
     }
 
 
@@ -135,8 +135,12 @@ def kk_sync_preview(rows=None):
         item = {'id': row['id'], 'gold_type': row['gold_type'], 'gold_name': row['gold_name'],
                 'old_buy': int(row['buy']), 'old_sell': int(row['sell']), 'buy': buy, 'sell': sell,
                 'unit': row['unit'], 'codes': '/'.join(codes)}
+        secondary_mismatch = (_kk_to_mysql(gold['BuyRate'], row) != item['old_buy']
+                              or _kk_to_mysql(old['SellRate'], row) != item['old_buy'])
         if buy != item['old_buy'] or sell != item['old_sell']:
             changes.append(item)
+        elif secondary_mismatch:
+            issues.append(f"{row['gold_name']}: BuyRate nhóm G hoặc SellRate nhóm D chưa đúng giá thâu; bấm LƯU loại này để đồng bộ lên KK.")
         else:
             matched += 1
     return {'rows': rows, 'changes': changes, 'matched': matched, 'issues': issues, 'checked_at': timezone.localtime()}
@@ -413,6 +417,8 @@ def save_prices(post, user):
                     if not price_changed:
                         PriceDisplay.objects.update_or_create(gold_type=row['gold_type'], defaults={
                             'pinned': row['pinned'], 'position': row['position'], 'unit': row['unit']})
+                        payload.append({'id': row['id'], 'gold_type': row['gold_type'],
+                                        'buy': row['buy'], 'sell': row['sell'], 'unit': row['unit']})
                         continue
                     cursor.execute('UPDATE gold_prices SET is_current=0 WHERE id=%s AND is_current=1', [row['id']])
                     if cursor.rowcount != 1:
@@ -427,8 +433,9 @@ def save_prices(post, user):
                     PriceDisplay.objects.update_or_create(gold_type=row['gold_type'], defaults={
                         'pinned': row['pinned'], 'position': row['position'], 'unit': row['unit']})
             batch = PriceBatch.objects.create(id=uuid.UUID(token['batch']), user=user,
-                                             target='mysql', status='saved', payload=payload)
+                                             target='kk', status='pending', payload=payload)
             transaction.on_commit(clear_price_cache)
+        sync_batch(batch)
         batch.editor_rows = decorate(current_rows())
         return batch
 
@@ -436,7 +443,7 @@ def save_prices(post, user):
 def clear_price_cache():
     from django.core.cache import cache
     cache.delete_many(['khbl:gia_mysql', 'khbl:xrate', 'khbl:loaide',
-                       'khbl:gia_pmv_report_canh_bao:v1'])
+                       'khbl:gia_pmv_report_canh_bao:v1', 'gold-reference:fixing-state:v1'])
 
 
 def sync_batch(batch):
@@ -461,11 +468,13 @@ def sync_batch(batch):
 def retry_sync(batch_id):
     with save_lock():
         batch = PriceBatch.objects.get(pk=batch_id)
-        if batch.target != gateway.dich_hien_tai():
-            raise PriceError('Hãy chọn lại đúng đích MSSQL của lô trước khi thử đồng bộ.')
+        if batch.target != 'kk':
+            raise PriceError('Lô này không thuộc luồng đồng bộ KK của bảng giá chính.')
         if batch.status == 'synced':
             return batch
-        current = sorted((r['id'], r['gold_type'], int(r['buy']), int(r['sell']), r['unit']) for r in decorate(current_rows()))
+        selected_types = {r['gold_type'] for r in batch.payload}
+        current = sorted((r['id'], r['gold_type'], int(r['buy']), int(r['sell']), r['unit'])
+                         for r in decorate(current_rows()) if r['gold_type'] in selected_types)
         saved = sorted((r['id'], r['gold_type'], r['buy'], r['sell'], r['unit']) for r in batch.payload)
         if current != saved:
             raise PriceError('Lô này đã có giá mới thay thế. Không được đồng bộ lại giá cũ.')

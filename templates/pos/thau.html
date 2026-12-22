@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% load pos_extras %}
 {% block title %}Thâu vào{% endblock %}
 {% block main_mod %} khbl-main--pos{% endblock %}
-{% block extra_head %}<style>@media print{@page{size:110mm auto;margin:3mm}}</style>{% endblock %}
+{% block extra_head %}<style>.pg-thau-nhap .thau-hao-label{display:flex;align-items:center;gap:6px}.pg-thau-nhap input[type=checkbox]{width:12px;height:12px;margin:0;accent-color:#a47b28}@media print{@page{size:110mm auto;margin:3mm}}</style>{% endblock %}
 
 {% comment %}
 THÂU VÀO — cùng khung màn BÁN HÀNG (GĐ chốt 08/09/2026 tối), modifier .pg-ban--thau đổi nền/hiệu ứng.
@@ -94,7 +94,9 @@ document.addEventListener("keydown", function (e) {
     var op = de.options[de.selectedIndex] || {}, ds = op.dataset || {};
     var dv = document.getElementById("t-dv"); if (dv) dv.textContent = ds.dv || "";
     var tong = so((document.getElementById("t-tongtl") || {}).value), hot = so((document.getElementById("t-tlhot") || {}).value);
-    var vang = Math.max(0, tong - hot);
+      var dirtyEl = document.getElementById('t-dirty'), autoEl = document.getElementById('t-dirty-auto');
+      if (dirtyEl) { dirtyEl.readOnly = !!(autoEl && autoEl.checked); if (dirtyEl.readOnly) dirtyEl.value = (Math.round(Math.max(0, tong - hot) * 0.03 * 1000) / 1000).toLocaleString('vi-VN', {maximumFractionDigits:3}); }
+      var vang = Math.max(0, tong - hot - so(dirtyEl ? dirtyEl.value : '0'));
     var outV = document.getElementById("t-tlvang"); if (outV) outV.textContent = vang ? vang.toLocaleString("vi-VN") : "0";
     var theoGam = ds.dv === "₫/g", hs = theoGam ? 1 : 100;
     document.querySelectorAll("[data-dvtl]").forEach(function (e) { e.textContent = theoGam ? "g" : "ly"; });
@@ -110,7 +112,7 @@ document.addEventListener("keydown", function (e) {
     de.dataset.gan = "1";
     de.addEventListener("change", function () { dienGia(); tinh(); });
     document.querySelectorAll("input[name='kieu']").forEach(function (r) { r.addEventListener("change", window.khblThauKieu); });
-    ["t-tongtl", "t-tlhot", "t-gia"].forEach(function (id) { var el = document.getElementById(id); if (el) el.addEventListener("input", tinh); });
+    ["t-tongtl", "t-tlhot", "t-gia", "t-dirty", "t-dirty-auto"].forEach(function (id) { var el = document.getElementById(id); if (el) { el.addEventListener("input", tinh); el.addEventListener("change", tinh); } });
     if (!(document.getElementById("t-gia") || {}).value) dienGia();
     tinh();
   }

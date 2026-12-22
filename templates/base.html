@@ -2,15 +2,18 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
+<meta name="khbl-camera-owner" content="{{ mobile_camera_owner }}">
+<meta name="khbl-camera-gallery" content="{{ mobile_camera_gallery }}">
 {% block viewport %}<meta name="viewport" content="width=device-width, initial-scale=1">{% endblock %}
 <title>{% block title %}KHBL{% endblock %} · Kim Hạnh 2</title>
 <link rel="icon" href="{% static 'img/favicon.png' %}">
 <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
-<link rel="stylesheet" href="{% static 'css/khbl.css' %}?v=20260911.coc-identity">
+<link rel="stylesheet" href="{% static 'css/khbl.css' %}?v=20261017.sjc-stock">
 <script defer src="{% static 'js/vendor/htmx.min.js' %}"></script>
+  <script defer src="{% static 'js/camera_session.js' %}?v=20261011.1"></script>
   <script defer src="{% static 'js/vn_text.js' %}?v=20260905.qr5"></script>
   <script defer src="{% static 'js/cccd.js' %}?v=20260910.qr-lattice2"></script>
-  <script defer src="{% static 'js/khbl.js' %}?v=20260921.customer-identity-view"></script>
+  <script defer src="{% static 'js/khbl.js' %}?v=20261222.scan1"></script>
 {% block extra_head %}{% endblock %}
 </head>
 <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
@@ -47,5 +50,6 @@
 {% comment %}IN THẲNG (THANH TOÁN & IN, 08/09/2026): server nhét tờ GĐB vào đây qua OOB, ẩn trên màn, lúc in chỉ khối này hiện{% endcomment %}
 <div id="pos-in" class="pos-in" aria-hidden="true"></div>
 {% block extra_js %}{% endblock %}
+<script defer src="{% static 'js/mobile_camera_picker.js' %}?v=20261222.samples"></script>
 </body>
 </html>

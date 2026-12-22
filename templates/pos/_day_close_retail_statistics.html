@@ -1,0 +1,11 @@
+{% load pos_extras %}
+<section class="dc-retail-statistics" aria-label="Sổ sách Bán lẻ trong ngày">
+<div class="dc-stat-title"><h3>SỔ SÁCH TRONG NGÀY</h3><span>Tiền mặt · Tiền CK</span></div>
+{% if retail_statistics %}
+<div class="dc-stat-wrap"><table class="dc-stat-table"><caption>GIAO DỊCH · Dòng tiền sổ sách</caption><thead><tr><th scope="col">Giao dịch</th><th scope="col">Số giao dịch</th><th scope="col">Tiền vào</th><th scope="col">Tiền ra</th><th scope="col">Tiền ròng</th></tr></thead><tbody>
+{% for r in retail_statistics.payment_rows %}<tr><th scope="row">{{ r.label }}</th><td>{{ r.count|floatformat:"0" }}</td><td>{{ r.incoming|tien_tran }}</td><td>{{ r.outgoing|tien_tran }}</td><td class="{% if r.net < 0 %}dc-stat-out{% endif %}">{{ r.net|tien_tran }}</td></tr>{% endfor %}
+</tbody><tfoot><tr><th scope="row">TỔNG</th>{% if retail_statistics.payment_totals %}<td>{{ retail_statistics.payment_totals.count|floatformat:"0" }}</td><td>{{ retail_statistics.payment_totals.incoming|tien_tran }}</td><td>{{ retail_statistics.payment_totals.outgoing|tien_tran }}</td><td>{{ retail_statistics.payment_totals.net|tien_tran }}</td>{% else %}<td>—</td><td>—</td><td>—</td><td>—</td>{% endif %}</tr></tfoot></table></div>
+{% if bank_statistics_error %}<div class="cb-tin cb-tin--loi" role="alert">{{ bank_statistics_error }}</div>{% endif %}
+{% include 'pos/_day_close_actual_cards.html' %}
+{% else %}<div class="dc-stat-unavailable">Chưa tải được số liệu sổ sách.</div>{% endif %}
+</section>

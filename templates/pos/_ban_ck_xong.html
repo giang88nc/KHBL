@@ -4,7 +4,7 @@ XÁC NHẬN XONG (GĐ chốt 19/09/2026 tối): CashPay của hóa đơn trên m
 Biến: kk (ck_tra_khach.tien_kk) · bang_chung (ck_tra_khach.bang_chung).
 {% endcomment %}
 <div class="pg-ckinfo pg-ckxong">
-  <div class="pg-ckxong__ttl">✔ ĐÃ XÁC NHẬN XONG
+  <div class="pg-ckxong__ttl">{% if qr_in_tt.pending %}⏳ Đang đồng bộ chứng từ. Không chuyển lại tiền.{% else %}✔ ĐÃ XÁC NHẬN XONG{% endif %}
     <button type="button" class="pg-ck__ico" hx-post="{% url 'pos:ban_dat' %}" hx-vals='{"pay_method": "bank"}' hx-swap="none"
             title="Đọc lại CashPay · CardPay trên máy KK">⟳</button></div>
   <div class="pg-ckxong__kk">Máy KK: CashPay <b class="mono">0</b> · CardPay <b class="mono">{{ kk.card|tien_tran }}</b> · đọc lúc {{ kk.luc }}</div>
@@ -12,7 +12,7 @@ Biến: kk (ck_tra_khach.tien_kk) · bang_chung (ck_tra_khach.bang_chung).
   <ol class="pg-ckin__ds pg-ckxong__ds" title="Các phiên bằng chứng — giao dịch ngân hàng đã khớp">
     {% for b in bang_chung %}<li class="ok"><span class="mono">{{ b.gio }}</span><b class="mono">{{ b.amount|tien_tran }}</b><i class="mono" title="{{ b.nd }}">{{ b.ref|default:b.tk }}</i><em>✔️</em></li>{% endfor %}
   </ol>
-  {% else %}
+  {% elif not qr_in_tt.pending %}
   <p class="pg-ckxong__trong">Chưa thấy chứng từ ngân hàng trên web — phần CK có thể đã xác nhận trực tiếp trên phần mềm KK.</p>
   {% endif %}
 </div>

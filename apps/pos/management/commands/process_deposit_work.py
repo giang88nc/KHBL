@@ -2,7 +2,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 from apps.pmv.client import PmvClient
 from apps.pos.deposit_money import process_queue
-from apps.pos.deposit_messages import send_due
+
 
 
 class Command(BaseCommand):
@@ -13,7 +13,10 @@ class Command(BaseCommand):
         try:
             target=PmvClient().target
             money=process_queue(target)
-            messages=send_due(target)
+            from apps.pos.deposit_update_sync import process
+            process(target)
+            # ZNS hàng đặt dùng sổ zalo_messages và bộ gửi chung; không chạy OA cũ song song.
+            messages=0
             self.stdout.write(f'ĐẶT-CỌC ({target}): {money} yêu cầu tiền hoàn tất; {messages} tin được OA tiếp nhận.')
         finally:
             close_old_connections()

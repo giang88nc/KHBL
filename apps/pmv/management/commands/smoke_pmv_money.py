@@ -12,6 +12,13 @@ from apps.pmv import money as M
 from apps.pmv.client import PmvClient
 
 
+def expected_payment(bill):
+    """Tính độc lập số khách trả sau cả vàng thêm và cấn cọc, như trên phiếu bán."""
+    totals = M.bill_totals([bill['SellTotalAmount']], [bill['BuyTotalAmount']],
+                           bill['Discount'], bill['TaskPriceAdd'])
+    return M.tron_ngan(totals['pay'] + M.dec(bill['AddMoney']) - M.dec(bill['TienCoc']))
+
+
 class Command(BaseCommand):
     help = "Đối chiếu công thức tiền của KHBL với hóa đơn thật trong PMV"
 
@@ -82,7 +89,7 @@ class Command(BaseCommand):
         # --- 4. TỔNG HÓA ĐƠN: Sell/Buy/Total/Pay ---
         bills = q(
             f"SELECT TOP {min(int(opts['rows']), 200)} TrnID, SellTotalAmount, BuyTotalAmount, "
-            "TotalAmount, Discount, TaskPriceAdd, PayAmount, TienTraLai "
+            "TotalAmount, Discount, TaskPriceAdd, AddMoney, TienCoc, PayAmount, TienTraLai "
             "FROM TRN_RT_BUYSELL WITH (NOLOCK) WHERE IsDel = '0' ORDER BY CreatedDate DESC"
         )
         bad_total = bad_pay = bad_sum = 0
@@ -91,23 +98,23 @@ class Command(BaseCommand):
             t = M.bill_totals([st], [bt], b["Discount"], b["TaskPriceAdd"])
             if t["total"] != M.dec(b["TotalAmount"]):
                 bad_total += 1
-            if t["pay"] != M.dec(b["PayAmount"]):
+            if expected_payment(b) != M.dec(b["PayAmount"]):
                 bad_pay += 1
             lines = q("SELECT SellAmount FROM TRN_RT_BUYSELL_SELL WITH (NOLOCK) WHERE TrnID = ?", (b["TrnID"],))
             if sum((M.dec(x["SellAmount"]) for x in lines), M.D0) != st:
                 bad_sum += 1
         check(f"TotalAmount = Sell − Buy (KHÔNG trừ giảm giá) — {len(bills) - bad_total}/{len(bills)}", not bad_total)
-        check(f"PayAmount = Total − giảm giá + công thêm — {len(bills) - bad_pay}/{len(bills)}", not bad_pay)
+        check(f"PayAmount = Total − giảm giá + công thêm + vàng thêm − cọc — {len(bills) - bad_pay}/{len(bills)}",
+              not bad_pay and bool(bills))
         check(f"SellTotal = Σ dòng đã làm tròn — {len(bills) - bad_sum}/{len(bills)}", not bad_sum)
 
         # --- 5. hóa đơn PayAmount ÂM (tiệm trả lại khách) ---
         am = q("SELECT TOP 5 TrnID, SellTotalAmount, BuyTotalAmount, Discount, TaskPriceAdd, "
-               "PayAmount, TienTraLai FROM TRN_RT_BUYSELL WITH (NOLOCK) "
-               "WHERE PayAmount < 0 AND IsDel = '0' ORDER BY CreatedDate DESC")
+               "AddMoney, TienCoc, PayAmount, TienTraLai FROM TRN_RT_BUYSELL WITH (NOLOCK) "
+               "WHERE PayAmount < 0 AND IsDel = '0' AND Status = 'C' ORDER BY CreatedDate DESC")
         bad = [r for r in am
-               if M.bill_totals([r["SellTotalAmount"]], [r["BuyTotalAmount"]], r["Discount"], r["TaskPriceAdd"])["tra_lai"]
-               != M.dec(r["TienTraLai"])]
-        check(f"Hóa đơn ÂM: tra_lai = TienTraLai ({len(am) - len(bad)}/{len(am)})", not bad and bool(am),
+               if expected_payment(r) != M.dec(r["PayAmount"]) or -M.dec(r["PayAmount"]) != M.dec(r["TienTraLai"])]
+        check(f"Hóa đơn âm đã chốt, tiền trả lại khớp ({len(am) - len(bad)}/{len(am)})", not bad and bool(am),
               str([r["TrnID"] for r in bad[:3]]))
 
         # --- 6. chuỗi trọng lượng đối chiếu hàm SQL của vendor ---

@@ -1,19 +1,20 @@
 from django.urls import path
 
-from . import views
+from . import views, price_dashboard
 from . import deposits
 from . import deposit_operations
-from . import deposit_messages
+from . import deposit_messages, deposit_update_sync
+from . import deposit_stock_check
 from . import deposit_sms
 from . import deposit_money
 from . import deposit_photos
 from . import mobile_invoice
 from . import mobile_orders
 from . import mobile_online
-from . import mobile_qr
+from . import mobile_qr, mobile_camera
 from . import deposit_editing
 from . import bao_cao
-from . import check_bill, check_gold
+from . import check_bill, check_gold, check_stock, day_close
 from . import gan_ma_api
 from . import sepay_v2
 from . import qr_learning_views
@@ -29,18 +30,34 @@ from django.views.decorators.http import require_GET, require_POST
 app_name = "pos"
 
 urlpatterns = [
+    path('banle/mobile/camera-open/', mobile_camera.launch, name='mobile_camera_launch'),
+    path('banle/mobile/camera/photos/', mobile_camera.photos, name='mobile_camera_photos'),
+    path('banle/mobile/camera/photos/<uuid:photo_id>/', mobile_camera.photos, name='mobile_camera_photo'),
+    path('banle/mobile/camera/', mobile_camera.page, name='mobile_camera'),
+    path('banle/mobile/camera/lookup/', mobile_camera.lookup, name='mobile_camera_lookup'),
+    path('banle/mobile/camera/decoder.js', mobile_camera.decoder, name='mobile_camera_decoder'),
+    path('banle/mobile/camera/filter-scan/', mobile_camera.filter_scan, name='mobile_camera_filter_scan'),
+    path('banle/mobile/camera/filter-result/', mobile_camera.filter_scan_result, name='mobile_camera_filter_scan_result'),
     path("banle/check-money-flow/", money_flow_views.listing, name="money_flow"),
     path("banle/check-money-flow/<int:pk>/payment/<str:method>/", money_flow_views.payment, name="money_flow_payment"),
     path("banle/check-money-flow/payment/<int:pk>/reconcile/", money_flow_views.reconcile_pawn, name="money_flow_reconcile_pawn"),
     path("banle/mobile/", mobile_auth.home, name="money_flow_mobile"),
     path("banle/mobile/online/", login_required(mobile_online.index, login_url='/banle/mobile/'), name="mobile_online"),
+    path("banle/mobile/online/stats/", login_required(mobile_online.stats, login_url='/banle/mobile/'), name="mobile_online_stats"),
+    path("banle/mobile/online/stats/export.xlsx", login_required(mobile_online.stats_excel, login_url='/banle/mobile/'), name="mobile_online_stats_excel"),
+    path("banle/mobile/online/photo-codes/", login_required(mobile_online.pickup_photo_codes, login_url='/banle/mobile/'), name="mobile_online_photo_codes"),
+    path("banle/mobile/online/<str:pk>/detail/", login_required(mobile_online.detail, login_url='/banle/mobile/'), name="mobile_online_detail"),
     path("banle/mobile/online/<str:pk>/pickup/", login_required(mobile_online.pickup, login_url='/banle/mobile/'), name="mobile_online_pickup"),
+    path("banle/mobile/online/<str:pk>/pickup-image/", login_required(mobile_online.pickup_image, login_url='/banle/mobile/'), name="mobile_online_pickup_image"),
+    path("banle/mobile/online/<str:pk>/pickup-image/view/", login_required(mobile_online.pickup_image_popup, login_url='/banle/mobile/'), name="mobile_online_pickup_image_popup"),
+    path("banle/mobile/online/<str:pk>/update/", login_required(mobile_online.update, login_url='/banle/mobile/'), name="mobile_online_update"),
     path("banle/mobile/qr/", login_required(mobile_qr.index, login_url='/banle/mobile/'), name="mobile_qr_list"),
     path("banle/mobile/qr/new/", login_required(mobile_qr.new, login_url='/banle/mobile/'), name="mobile_qr_new"),
     path("banle/mobile/qr/<int:pk>/", login_required(mobile_qr.detail, login_url='/banle/mobile/'), name="mobile_qr_detail"),
     path("banle/mobile/qr/<int:pk>/check/", login_required(mobile_qr.check, login_url='/banle/mobile/'), name="mobile_qr_check"),
     path("banle/mobile/orders/", login_required(mobile_orders.index, login_url='/banle/mobile/'), name="mobile_orders"),
     path("banle/mobile/orders/<str:pk>/", login_required(mobile_orders.detail, login_url='/banle/mobile/'), name="mobile_order_detail"),
+    path("banle/mobile/orders/<str:pk>/photos/<str:slot>/", login_required(mobile_orders.photo, login_url='/banle/mobile/'), name="mobile_order_photo"),
     path("banle/mobile/auth/start/", mobile_auth.start, name="mobile_auth_start"),
     path("banle/mobile/auth/notice/", mobile_auth.notice, name="mobile_auth_notice"),
     path("banle/mobile/invoice/<int:pk>/", login_required(mobile_invoice.popup, login_url='/banle/mobile/'), name="mobile_invoice"),
@@ -55,6 +72,13 @@ urlpatterns = [
     path("banle/mobile/dashboard/", login_required(money_flow_views.mobile_home, login_url='/banle/mobile/'), name="money_flow_mobile_dashboard"),
     path("banle/mobile/money-in/", login_required(money_flow_views.mobile_in, login_url='/banle/mobile/'), name="money_flow_mobile_in"),
     path('banle/bao-cao/', bao_cao.trang, name='bao_cao'),        # BÁO CÁO (12/09/2026)
+    path('banle/bao-cao/check-stock', check_stock.page),
+    path('banle/bao-cao/check-stock/', check_stock.page, name='check_stock'),
+    path('banle/bao-cao/check-stock/kiem-ke/', check_stock.page, {'scanning': True}, name='check_stock_scan'),
+    path('banle/bao-cao/check-stock/theo-doi/', check_stock.status, name='check_stock_status'),
+    path('banle/bao-cao/check-stock/phien/', check_stock.sessions, name='check_stock_sessions'),
+    path('banle/bao-cao/check-stock/quet/', check_stock.update, name='check_stock_update'),
+    path('banle/bao-cao/check-stock/kiem-lai/', check_stock.update, {'reset': True}, name='check_stock_reset'),
     path('banle/api/gan-ma-ck/', gan_ma_api.gan_ma_ck, name='gan_ma_ck'),
     # WEBHOOK SEPAY V2 (22/09/2026) — nhận cả có/không '/' cuối: POST bị chuyển hướng sẽ mất nội dung
     path('banle/webhook/sepay2/', sepay_v2.webhook, name='sepay_v2'),     # NỘI BỘ: https://127.0.0.1:8100/banle/webhook/sepay2
@@ -63,6 +87,7 @@ urlpatterns = [
     path('webhook/sepay2', sepay_v2.webhook),          # BANLE_V5 gọi sau upsert bank_notifications (22/09/2026)
     path('banle/bao-cao/check-bill/', check_bill.trang, name='check_bill'),              # CHECK BILL V2 (21/09/2026)
     path('banle/bao-cao/check-bill/quet/', check_bill.quet, name='check_bill_quet'),
+    path('banle/bao-cao/check-bill/chot-ngay/', day_close.popup, name='check_bill_chot_ngay'),
     path('banle/bao-cao/check-bill/<int:pk>/xoa/', check_bill.xoa, name='check_bill_xoa'),
     path('banle/bao-cao/check-bill/kiem-lai/', check_bill.kiem_lai, name='check_bill_kiem_lai'),
     path('banle/bao-cao/check-bill/ck/<int:pk>/sua/', check_bill.ck_sua, name='check_bill_ck_sua'),
@@ -78,6 +103,11 @@ urlpatterns = [
     path('banle/bao-cao/check-gold/tim-khach/', check_gold.tim_khach, name='check_gold_tim_khach'),
     path('banle/bao-cao/check-gold/manifest.json', check_gold.manifest, name='check_gold_manifest'),
     path('banle/dat-coc/', deposits.index, name='dat_coc'),
+    path('banle/dat-coc/huy-hieu/', deposit_messages.badges, name='dat_coc_badges'),
+    path('banle/dat-coc/kiem-hang/', deposit_stock_check.popup, name='dat_coc_stock_check'),
+    path('banle/dat-coc/kiem-hang/da-kiem/', deposit_stock_check.restore, name='dat_coc_stock_check_restore'),
+    path('banle/dat-coc/kiem-hang/update/', deposit_stock_check.update, name='dat_coc_stock_check_update'),
+    path('banle/dat-coc/kiem-hang/ma/', deposit_stock_check.lookup, name='dat_coc_stock_check_lookup'),
     path('banle/dat-coc/bao-cao/', deposits.report, name='dat_coc_report'),
     # 📱 GỬI SMS (19/09/2026) — ĐẶT TRƯỚC 'dat-coc/<pk>/<action>/' kẻo 'gui-sms/tao/' bị hiểu là phiếu 'gui-sms'
     path('banle/dat-coc/gui-sms/', deposit_sms.popup, name='dat_coc_sms'),
@@ -95,7 +125,9 @@ urlpatterns = [
     path('banle/dat-coc/hang-trong-kho/', deposits.products, name='dat_coc_products'),
     path('banle/dat-coc/them/', deposits.popup, {'action': 'add'}, name='dat_coc_add'),
     path('banle/dat-coc/<str:pk>/anh/<str:slot>/', deposit_photos.photo, name='dat_coc_photo'),
+    path('banle/dat-coc/<str:pk>/tra-mau/',deposit_operations.return_sample,name='dat_coc_return_sample'),
     path('banle/dat-coc/<str:pk>/hinh-anh/', deposit_photos.edit, name='dat_coc_photos_edit'),
+    path('banle/dat-coc/<str:pk>/kiem-tra-update/', deposit_update_sync.retry, name='dat_coc_update_retry'),
     path('banle/dat-coc/<str:pk>/mo-sua/', deposit_editing.unlock, name='dat_coc_unlock'),
     path('banle/dat-coc/<str:pk>/van-hanh/<str:kind>/', deposit_operations.action, name='dat_coc_operation'),
     path('banle/dat-coc/<str:pk>/tien/<str:kind>/', deposit_money.action, name='dat_coc_money'),
@@ -132,7 +164,6 @@ urlpatterns = [
     path("banle/ban-hang/vang-doi/xoa/", views.ban_doi_xoa, name="ban_doi_xoa"),
     path("banle/ban-hang/vang-doi/tinh-lai/", views.ban_doi_tinh_lai, name="ban_doi_tinh_lai"),
     path("banle/ban-hang/dat/", views.ban_dat, name="ban_dat"),
-    path("banle/ban-hang/qr/", views.ban_qr, name="ban_qr"),
     # 🏦 TIỆM CHUYỂN KHOẢN CHO KHÁCH khi bán-đổi dư (19/09/2026) — scan QR khách · QR tiệm trả · lưu QR vào nhóm
     path("banle/ban-hang/ck-khach/quet/", require_POST(CK.ban_ck_quet), name="ban_ck_quet"),
     path("banle/ban-hang/ck-khach/qr/", require_GET(CK.ban_ck_qr), name="ban_ck_qr"),
@@ -158,7 +189,6 @@ urlpatterns = [
     path("banle/ban-hang/thanh-toan/", views.ban_thanh_toan, name="ban_thanh_toan"),
     path("banle/ban-hang/phan-loai/", mobile_invoice.retail_popup, name="ban_phan_loai"),
     # 08/09 chiều dọn code chết: bỏ bot-le · mo-lai · mo-khoa · in/ (in_phieu.html); XÓA nháp đi qua thuc-hien/xoa_nhap
-    path("banle/ban-hang/huy/", views.ban_huy, name="ban_huy"),
     path("banle/ban-hang/in/dem/", views.ban_in_dem, name="ban_in_dem"),
     # 🖨 IN trong popup GĐB: in thẳng từ cửa sổ bán + đóng popup + phiếu trắng (08/09/2026 chiều)
     path("banle/ban-hang/in/thang/", views.ban_in_thang, name="ban_in_thang"),
@@ -188,6 +218,13 @@ urlpatterns = [
     path("banle/thau-vao/anh/cat/luu/", VT.thau_anh_cat_luu, name="thau_anh_cat_luu"),
 
     # Bảng giá
+    path("banle/bang-gia/dashboard-data/", price_dashboard.local_data, name="gia_dashboard_data"),
+    path("banle/bang-gia/exim-data/", price_dashboard.exim_fx_data, name="gia_exim_data"),
+    path("banle/bang-gia/history-data/", price_dashboard.history_data, name="gia_history_data"),
+    path("banle/bang-gia/intraday-history-data/", price_dashboard.intraday_history_data, name="gia_intraday_history_data"),
+    path("banle/bang-gia/market-data/", price_dashboard.market_data, name="gia_market_data"),
+    path("banle/bang-gia/fx-data/", price_dashboard.fx_data, name="gia_fx_data"),
+    path("banle/bang-gia/world-data/", price_dashboard.world_data, name="gia_world_data"),
     path("banle/bang-gia/", views.bang_gia, name="bang_gia"),
     path("banle/bang-gia/cap-nhat/", views.gia_cap_nhat, name="gia_cap_nhat"),
     path("banle/bang-gia/xem/", views.gia_xem_bang, name="gia_xem_bang"),
@@ -212,6 +249,7 @@ urlpatterns = [
     path("banle/khach-hang/luu/", views.khach_luu, name="khach_luu"),
     path("banle/khach-hang/kiem-sdt/", views.khach_kiem_sdt, name="khach_kiem_sdt"),
     path("banle/khach-hang/qr/phan-tich/", views.khach_qr_phan_tich, name="khach_qr_phan_tich"),
+    path("banle/khach-hang/qr/doc-anh/", views.khach_qr_doc_anh, name="khach_qr_doc_anh"),
     path("banle/khach-hang/anh/cat/", VT.khach_anh_cat, name="khach_anh_cat"),            # ✂ popup khách (10/09) — tái dùng AC.cat_cccd
     path("banle/khach-hang/anh/cat/luu/", VT.khach_anh_cat_luu, name="khach_anh_cat_luu"),
     path("banle/khach-hang/<str:cust_id>/anh/<str:kind>/", views.khach_anh, name="khach_anh"),

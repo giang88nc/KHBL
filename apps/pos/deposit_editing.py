@@ -1,25 +1,25 @@
 """Quyền sửa phiếu và tiến độ; không dùng Passcode để vượt khóa chứng từ PMV."""
 import hashlib
-import json
 from decimal import Decimal
 
 from django import forms
 from django.core import signing
 from django.db import transaction
-from django.http import JsonResponse, HttpResponse
-from django.urls import reverse
+from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from . import deposits as D, deposit_orders as O, deposit_operations as OP, deposit_photos as P
 from .deposit_models import DepositOrderState, DepositEvent, DepositStockHold, DepositMoneyOperation
 
-PROGRESS = [('new','Đơn mới'),('ordering','Đang đặt hàng'),('crafting','Thợ đang làm'),
-            ('ready','Hàng sẵn sàng'),('shipping','Đang giao'),
-            ('cancel_refund','Đã hủy - hoàn cọc'),('cancel_keep','Đã hủy - không hoàn cọc'),('delivered','Hoàn thành - đặt'),('applied','Hoàn thành - áp dụng')]
+PROGRESS = [('new','Phiếu mới'),('ordering','Đang đặt hàng'),('crafting','Thợ đang làm'),
+            ('ready','Sẵn sàng'),
+            ('cancel_refund','Đã hủy - hoàn cọc'),('cancel_keep','Đã hủy - không hoàn cọc'),('delivered','Hoàn thành')]
 
 
 def entries(h, state):
+    if state and state.payment_plan.get('metadata_sync_status')!='done' and 'metadata_sync_notes' in state.payment_plan:
+        return state.payment_plan['metadata_sync_notes']
     return O.note_entries(h.get('Description')) + (state.extra_notes if state else [])
 
 
@@ -34,6 +34,7 @@ def current_progress(state, work):
 def configure(form, state, work):
     current=current_progress(state,work)
     choices=list(PROGRESS)
+    if current=='applied': choices=[('applied','Hoàn thành')]
     if current not in dict(choices): choices.insert(0,(current,D.W.FULFILMENT.get(current,'Giữ tiến độ hiện tại')))
     form.fields['Progress']=forms.ChoiceField(label='Tiến độ',choices=choices,initial=current)
     form.initial['Progress']=current
@@ -79,7 +80,7 @@ def unlocked(request,c,pk):
 
 @require_POST
 def unlock(request,pk):
-    D.authorize(request,'can_edit')
+    D.authorize(request,'can_view')
     from apps.pmv.client import PmvClient
     from .views import _passcode_dung, _passcode_khoa
     c=PmvClient(tag='datcoc-unlock:'+request.user.username)
@@ -87,8 +88,14 @@ def unlock(request,pk):
         h=D.header(c,pk)
         if not h: raise ValueError('Không tìm thấy phiếu.')
         state=DepositOrderState.objects.filter(target=c.target,trn_id=pk).first()
+        from .deposit_application import lock_reason
+        from .deposit_money import financial
+        reason=lock_reason(financial(c,pk,header=h),state)
+        if reason: raise ValueError(reason)
         check_stamp(request,c,h,state)
-        if h['Status']!='W': raise ValueError('PMV đã khóa chứng từ. Chỉ cập nhật tiến độ, hẹn, ghi chú, ảnh và nhân viên; thay đổi cọc qua chứng từ thu/hoàn.')
+        if h['Status'] not in ('W','R','P'):raise ValueError('Phiếu đã hủy; không mở sửa full.')
+        from .views import _passcode_cua
+        if not _passcode_cua(request.user):raise ValueError('Tài khoản chưa đặt PASSCODE riêng. Đặt mã tại nút chìa khóa trước khi mở sửa.')
         if not _passcode_dung(request,request.POST.get('passcode')):
             wait=_passcode_khoa(request)
             raise ValueError(f'Tạm khóa Passcode. Thử lại sau {wait} giây.' if wait else 'Passcode không đúng.')
@@ -103,7 +110,11 @@ def set_progress(state,value,items,user,work,new_notes=None):
         raise ValueError('Hoàn thành - áp dụng được cập nhật tự động khi hóa đơn chốt thành công.')
     if work.get('application_applied') and value!='applied':
         raise ValueError('Phiếu đang áp dụng hóa đơn; gỡ áp dụng trên hóa đơn trước khi đổi tình trạng.')
-    if value==before and state.fulfilment: return
+    state.payment_plan={**(state.payment_plan or {}),'order_kind':O.order_kind(items,value,(state.payment_plan or {}).get('order_kind') or work.get('order_kind') or state.fulfilment,requirements_enabled=(state.payment_plan or {}).get('requirements_enabled',bool(state.requirements_html)))}
+    state.payment_plan['document_type']='deposit' if state.payment_plan['order_kind']=='stock' else 'order'
+    # 23/12/2026: GIỮ NGUYÊN hủy (cùng chính sách) là không đổi gì — kể cả khi món đổi (UPDATE đầy đủ đọc lại dòng PMV
+    # mới / dòng định dạng cũ): không đòi lý do hủy lần 2 sau khi PMV đã ghi (lượt UPDATE kẹt 'review').
+    if value==before and state.fulfilment and (state.item_signature==OP.signature(items) or before.startswith('cancel_')): return
     target='cancelled' if value.startswith('cancel_') else value
     if target=='cancelled' and not any(str(n.get('text') or '').strip() for n in (new_notes or [])):
         raise ValueError('Hủy hoàn cọc hoặc không hoàn cọc phải có lý do trong ghi chú mới.')
@@ -133,45 +144,58 @@ def finish_progress(state,user):
             status='cancelled',active_key=None,message='Dừng yêu cầu thu vì đơn đã hủy.')
 
 
-def saved_response(pk,progress,request):
-    payload={'message':'Đã cập nhật phiếu đặt hàng.'}
+def saved_response(pk,progress,request,pricing=None):
+    from .deposit_messages import saved
+    message='Đã cập nhật phiếu đặt hàng.'
     if progress.startswith('cancel_'):
-        payload['message']='Đã cập nhật '+dict(PROGRESS)[progress]+'.'
-    response=HttpResponse('')
-    response['HX-Trigger']=json.dumps({'depositSaved':payload})
-    return response
+        message='Đã cập nhật '+dict(PROGRESS)[progress]+'.'
+    return saved(message,sample_pk=pk,pricing=pricing,stage=progress)
 
 
-def save_direct(request,c,h,state,form,work,old_lines,money):
+def save_direct(request,c,h,state,form,work,old_lines,money,*,revised=None,finished_ids=()):
     """Sửa thường: giữ nguyên hàng/tiền; W lưu JSON qua proc, phiếu đã khóa lưu phần vận hành KHBL."""
     check_stamp(request,c,h,state)
-    if request.POST.get('CustID',h['CustID'])!=h['CustID'] or any(k.startswith('items-') for k in request.POST) or any(k in request.POST for k in ('CashDeposit','BankDeposit')):
+    if request.POST.get('CustID',h['CustID'])!=h['CustID'] or any(k.startswith('items-') for k in request.POST) or any(k in request.POST for k in ('CashDeposit','BankDeposit','TienCoc')):
         raise ValueError('Thay đổi khách hàng, sản phẩm hoặc cọc cần xác nhận Passcode.')
     if request.POST.get('payment_action')=='receive': raise ValueError('Thu cọc qua Chứng từ cọc hoặc xác nhận Passcode trước khi sửa phiếu.')
     notes=check_notes(entries(h,state),form.raw_description)
     promise=form.cleaned_data.get('PromiseDate'); employee=form.cleaned_data['EmpID']; progress=form.cleaned_data['Progress']
-    prepared=P.prepare(request.FILES)
+    from . import deposit_editor as E,deposit_finished as Z
+    prepared=P.prepare(request.FILES,finished_ids=finished_ids)
     with D.SAVE_LOCK, transaction.atomic():
         locked=DepositOrderState.objects.select_for_update().filter(target=c.target,trn_id=h['TrnID']).first()
         fresh=D.header(c,h['TrnID']); check_stamp(request,c,fresh,locked)
+        from .deposit_application import assert_unlinked
+        assert_unlinked(c,h['TrnID'],header=fresh,state=locked)
         s=locked or OP.base_state(c,h,[O.item_info(i) for i in old_lines])
         before={'progress':current_progress(s,work),'promise':str(s.promise),'employee':s.employee_id}
         set_progress(s,progress,[O.item_info(i) for i in old_lines],request.user,work,notes[len(entries(h,state)):])
-        active_money=DepositMoneyOperation.objects.filter(target=c.target,trn_id=h['TrnID'],active_key__isnull=False).exists()
-        if progress==before['progress'] and h['Status']=='W' and not active_money and not (money['refunded'] or money['links'] or money['changes']):
-            description=O.pack_description(promise,notes,h.get('estimate'))
-            if notes!=O.note_entries(h.get('Description')) or promise!=h.get('promise_date') or employee!=(h.get('EmpID') or ''):
-                from apps.pmv.models import pmv_user_for_web_user
-                pu=pmv_user_for_web_user(request.user)
-                if not pu or not pu.shop_id: raise ValueError('Tài khoản chưa liên kết nhân viên / cửa hàng PMV.')
-                D.save(c,{'CustID':h['CustID'],'TienCoc':Decimal(h.get('TienCoc') or 0),'EmpID':employee,'Description':description},old_lines,pu,h)
-            s.extra_notes=[]
-        else:
-            s.extra_notes=notes[len(O.note_entries(h.get('Description'))):]
+        from . import deposit_update_sync as U
+        if U.pending(c.target,h['TrnID']): raise ValueError('Lượt UPDATE trước đang đồng bộ hoặc cần kiểm tra. Chưa ghi thêm; tải lại phiếu.')
+        if revised:
+            pricing,total=revised
+            if E.held_samples(s.pricing)!=E.held_samples(pricing):
+                raise ValueError('Mẫu đang giữ không khớp dòng đặt. Kiểm tra lại phiếu.')
+            s.pricing=E.index_samples({**s.pricing,**pricing})
+            s.quote_amount=total
+            s.quote_status='estimate'
+            h={**h,'estimate':total}
+        returned=Z.confirm_return(s.pricing,request.POST,progress)
+        payload=U.make_payload(h,promise,employee,dict(form.fields['EmpID'].choices).get(employee,''),notes,progress,request.POST,username=request.user.username)
+        if revised and O.description_length(payload['desired']['Description'])>500:
+            raise ValueError('Ghi chú và tạm tính vượt 500 ký tự của PMV. Rút gọn ghi chú mới.')
+        intent=U.create(c,h['TrnID'],request.POST['token'],payload,prepared)
+        s.extra_notes=notes[len(O.note_entries(h.get('Description'))):]
+        s.payment_plan={**s.payment_plan,'metadata_sync_status':'pending','metadata_sync_notes':notes}
         s.status=fresh['Status']; s.promise=promise; s.employee_id=employee; s.employee_name=dict(form.fields['EmpID'].choices).get(employee,'')
-        s.version+=1; P.save(s,prepared,request.POST); finish_progress(s,request.user)
+        s.version+=1; P.save(s,prepared,request.POST,sync_finished=bool(revised)); finish_progress(s,request.user)
         DepositEvent.objects.create(target=c.target,trn_id=h['TrnID'],action='edit_info',username=request.user.username,
             token=hashlib.sha256(request.POST['token'].encode()).hexdigest(),
-            data={'before':before,'after':{'progress':progress,'promise':str(promise),'employee':employee},'notes_added':len(notes)-len(entries(h,state))})
+            data={'before':before,'after':{'progress':progress,'promise':str(promise),'employee':employee},'notes_added':len(notes)-len(entries(h,state)),
+                  'returned_samples':returned,'finished_count':len(finished_ids)})
     D.W.invalidate(c.target)
-    return saved_response(h['TrnID'],progress if progress!=before['progress'] else '',request)
+    result=U.execute(intent.pk)
+    if result.status!='done':
+        from .deposit_messages import saved
+        return saved('Đã lưu thông tin và ảnh trên web. '+('Cần kiểm tra đồng bộ PMV: ' if result.status=='review' else 'Đang chờ đồng bộ PMV: ')+result.message,'warning')
+    return saved_response(h['TrnID'],Z.save_notice(request,progress) if progress!=before['progress'] else '',request,s.pricing)

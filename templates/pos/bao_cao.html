@@ -1,34 +1,22 @@
-{% extends 'base.html' %}{% load static %}{% comment %}
-TRANG BÁO CÁO (GĐ chốt 12/09/2026) — khung ngoài: tiêu đề, nút kỳ nhanh, hai ô ngày.
-Phần SỐ LIỆU nằm ở _bao_cao_so_lieu.html để HTMX chỉ thay đúng phần đó khi đổi kỳ.
-Ba con số doanh thu (thực · ròng · HH) do GĐ chốt — xem docstring apps/pos/bao_cao.py.
-{% endcomment %}
+{% extends 'base.html' %}{% load static %}
 {% block title %}BÁO CÁO{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/bao_cao.css' %}?v=20260912.1">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/bao_cao.css' %}?v=20261223.1"><script defer src="{% static 'js/bao_cao.js' %}?v=20261009.4"></script>{% endblock %}
 {% block page_head %}{% endblock %}
 {% block content %}
 <section class="bc-page">
   <header class="bc-hero">
-    <div class="bc-heading">
-      <img src="{% static 'img/ico/baocao.png' %}" width="62" height="62" alt="">
-      <div><span class="bc-eyebrow">SỐ LIỆU KINH DOANH</span><h1>BÁO CÁO</h1>
-        <p>Bán · thâu · cân đối vàng · nhân viên — đọc thẳng từ máy KK.</p></div>
-    </div>
-    <form id="bc-loc" class="bc-loc" hx-get="{% url 'pos:bao_cao' %}" hx-target="#bc-so-lieu"
-          hx-swap="innerHTML" hx-indicator="#bc-cho">
-      <div class="bc-ky">
-        {% for ma, nhan in kys %}
-        <button type="submit" name="ky" value="{{ ma }}" class="bc-ky__n{% if ky == ma %} on{% endif %}">{{ nhan }}</button>
-        {% endfor %}
-      </div>
-      <label>Từ ngày<input type="date" name="d1" value="{{ d1 }}" max="{{ hom_nay }}"></label>
-      <label>Đến ngày<input type="date" name="d2" value="{{ d2 }}" max="{{ hom_nay }}"></label>
-      <button class="bc-nut bc-nut--chinh" type="submit">Xem</button>
-      {# CHECK BILL V2 (21/09/2026): kiểm hóa đơn giấy theo ngày "Đến ngày", mở tab mới #}
-      <a class="bc-nut" href="{% url 'pos:check_bill' %}?d={{ d2 }}" target="_blank" rel="noopener" title="Kiểm hóa đơn giấy cuối ngày — mở tab mới">CHECK BILL ↗</a>
-      <span id="bc-cho" class="htmx-indicator">Đang tổng hợp…</span>
-    </form>
+    <div class="bc-heading"><span class="bc-emblem" aria-hidden="true">▦</span><div><span class="bc-eyebrow">KIM HẠNH 2 · TỔNG QUAN KINH DOANH</span><h1>Báo cáo</h1><p>Vàng bán · Vàng đổi + Thâu · Doanh số nhân viên</p></div></div>
+    <nav class="bc-checks" aria-label="Kiểm tra và đối soát">
+      <a id="bc-check-bill" class="bc-nut" href="{% url 'pos:check_bill' %}?d={{ d2 }}" target="_blank" rel="noopener">CHECK BILL <span aria-hidden="true">↗</span></a>
+      <a class="bc-nut" href="{% url 'pos:check_gold' %}" target="_blank" rel="noopener">CHECK GOLD <span aria-hidden="true">↗</span></a>
+      <a class="bc-nut" href="{% url 'pos:check_stock' %}" target="_blank" rel="noopener">CHECK STOCK <span aria-hidden="true">↗</span></a>
+    </nav>
   </header>
-  <div id="bc-so-lieu">{% include 'pos/_bao_cao_so_lieu.html' %}</div>
+  <form id="bc-loc" class="bc-loc" action="{% url 'pos:bao_cao' %}" method="get" hx-get="{% url 'pos:bao_cao' %}" hx-target="#bc-so-lieu" hx-swap="innerHTML" hx-indicator="#bc-cho" hx-sync="this:replace" hx-push-url="true">
+    <div class="bc-ky" aria-label="Chọn kỳ báo cáo">{% for ma, nhan in kys %}<button type="submit" name="ky" value="{{ ma }}" class="bc-ky__n{% if ky == ma %} on{% endif %}" aria-pressed="{% if ky == ma %}true{% else %}false{% endif %}">{{ nhan }}</button>{% endfor %}</div>
+    <div class="bc-dates"><label>Từ ngày<input type="date" name="d1" value="{{ d1 }}" max="{{ hom_nay }}" required></label><span aria-hidden="true">→</span><label>Đến ngày<input type="date" name="d2" value="{{ d2 }}" max="{{ hom_nay }}" required></label><button class="bc-nut bc-nut--chinh" type="submit">Xem báo cáo</button></div>
+    <span id="bc-cho" class="htmx-indicator" role="status">Đang tổng hợp…</span>
+  </form>
+  <div id="bc-so-lieu" aria-live="polite">{% include 'pos/_bao_cao_so_lieu.html' %}</div>
 </section>
 {% endblock %}

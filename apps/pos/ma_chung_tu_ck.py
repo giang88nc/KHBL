@@ -21,6 +21,7 @@ Module chỉ trả lời "mã gì, loại gì, phiếu nào"; luật đối soá
 vẫn nằm ở từng luồng đối soát.
 """
 import re
+import datetime as dt
 from dataclasses import dataclass
 
 # ── IN ──
@@ -51,13 +52,29 @@ class Ma:
         return TEN.get(self.loai, self.loai)
 
 
+def numeric_codes(text):
+    """Extract supported numeric shapes; eligibility by bank date is applied below."""
+    text=re.sub(r'(?<!\d)(\d{2})-(\d{2})-(\d{2})-(\d{6})(?!\d)',r'\1\2\3\4',str(text or ''))
+    text=re.sub(r'(?<!\d)(\d{4})[- ](\d{5})[- ](\d{5})(?!\d)',r'\1\2\3',text)
+    result=set()
+    for value in re.findall(r'(?<!\d)(?:\d{14}|\d{12})(?!\d)',text):
+        try:
+            if len(value)==12:
+                dt.date(2000+int(value[:2]),int(value[2:4]),int(value[4:6]))
+            elif not 1<=int(value[2:4])<=12:
+                continue
+            result.add(value)
+        except ValueError:
+            continue
+    return result
+
+
 def nhan_dien(mo_ta, huong=IN, ngay=None):
     """Nội dung CK → list[Ma] không trùng, theo CHIỀU (bank_notifications.direction). THUẦN, không DB.
 
     OUT có `ngay` (ngày giao dịch) → mã đủ 12 số = yymmdd + 6 số sau "TIEN VANG" (GĐ chốt 22/09/2026):
         '…TIEN VANG 1014-…'   → TV 260921001014   (4 số STT đệm 0 thành 6 số — trùng khuôn số HĐ)
         '…TIEN VANG 101234-…' → CD 260921101234   (6 số log phiên cầm đồ KHCD, vd 006830)"""
-    from .money_in import codes as so_chung_tu
     nd = str(mo_ta or '').upper()
     ra = []
     huong = str(huong or '').lower()
@@ -73,10 +90,13 @@ def nhan_dien(mo_ta, huong=IN, ngay=None):
         for m in QR_MOI.findall(nd):
             ra.append(Ma(QR, m, 'KHBL + 10 số'))
         from django.utils import timezone
-        nam = timezone.localdate().year % 100
-        for m in sorted(so_chung_tu(bo_so_dinh_chu(nd))):
-            if int(m[:2]) not in (nam, nam - 1):    # năm vô lý (vd mã tham chiếu 130125… = "25/01/2013") → không phải chứng từ
-                continue          # 12 số yymmdd hợp lệ · 14 số tháng hợp lệ (loại mã GD ngân hàng)
+        day = ngay or timezone.localdate()
+        if isinstance(day, dt.datetime):
+            day=day.date()
+        for m in sorted(numeric_codes(bo_so_dinh_chu(nd))):
+            prefix=day.strftime('%y%m%d' if len(m)==12 else '%y%m')
+            if not m.startswith(prefix):
+                continue
             ra.append(Ma(HD if len(m) == 12 else CAM_DO, m, '12 số yymmdd+STT' if len(m) == 12 else '14 số cầm đồ'))
     seen, out = set(), []
     for x in ra:
@@ -107,6 +127,43 @@ def gon(ma):
     return re.sub(r'[^0-9A-Z]', '', str(ma or '').upper())
 
 
+def gan_ma_lien_ket(cur, notification_id, bill_code, ngay, amount, evidence):
+    """Stamp an already verified IN receipt, never infer ownership from old TDC text.
+
+    Caller holds the applied receipt/source lock and a local transaction. Existing
+    conflicting or ambiguous codes and changed bank evidence require review.
+    A legacy cross-day deposit remains linked, without inventing a same-day code.
+    """
+    from decimal import Decimal
+    from django.db import connection
+    from django.utils import timezone
+    ma = gon(bill_code)
+    if len(ma) != 12 or not ma.isdigit() or not ma.startswith(ngay.strftime('%y%m%d')):
+        raise ValueError('BillCode cọc không đúng mã chứng từ 12 số/ngày phiếu.')
+    suffix = ' FOR UPDATE' if connection.vendor == 'mysql' else ''
+    cur.execute('SELECT direction,transaction_time,trans_amount,is_check,ma_chung_tu,loai_chung_tu,'
+                'description,ref_code,bank_number FROM bank_notifications WHERE id=%s' + suffix, [notification_id])
+    row = cur.fetchone()
+    if not row:
+        raise ValueError('Không tìm thấy thông báo ngân hàng đã liên kết.')
+    direction, stamp, money, checked, old, kind, description, ref, account = row
+    if direction != IN or not checked or Decimal(str(amount)) <= 0 or Decimal(str(money)) != Decimal(str(amount)):
+        raise ValueError('Số tiền/chiều/trạng thái thông báo ngân hàng không khớp biên nhận.')
+    for key, value in [('direction', direction), ('transaction_time', stamp), ('description', description),
+                       ('ref_code', ref), ('bank_number', account)]:
+        if key in evidence and str(evidence[key]) != str(value):
+            raise ValueError('Bằng chứng ngân hàng đã thay đổi; không tự gán mã.')
+    if (old and old != ma) or kind not in (None, '', HD):
+        raise ValueError('Thông báo ngân hàng đã có mã/loại khác; cần đối chiếu.')
+    if str(stamp)[:10] != ngay.isoformat():
+        return False
+    if old == ma and kind == HD:
+        return False
+    cur.execute('UPDATE bank_notifications SET ma_chung_tu=%s,loai_chung_tu=%s,nhan_dien_luc=%s WHERE id=%s',
+                [ma, HD, timezone.localtime().replace(tzinfo=None, microsecond=0), notification_id])
+    return True
+
+
 def tra_so(ma, ngay):
     """Ma → list[MoneyFlow] TRONG NGÀY `ngay` (bắt buộc) — chỉ MySQL.
     HD → phiếu KHBL chiều IN (RETAIL/DEPOSIT) · CAM_DO → phiên KHCD chiều IN · STT → phiếu chiều OUT (thâu /
@@ -115,7 +172,17 @@ def tra_so(ma, ngay):
     qs = MoneyFlow.objects.filter(business_date=ngay, is_void=False)
     if ma.loai == HD:
         ma_gach = f'{ma.ma[:2]}-{ma.ma[2:4]}-{ma.ma[4:6]}-{ma.ma[6:]}'
-        return list(qs.filter(direction='IN', source_system='KHBL', source_bill_code__in=[ma_gach, ma.ma]))
+        sources=list(qs.filter(direction='IN', source_system='KHBL', source_bill_code__in=[ma_gach, ma.ma]))
+        # A supplement belongs to the original flow but has its own dated QR reference.
+        if ma.ma.startswith(ngay.strftime('%y%m%d')+'9'):
+            from .money_flow_payment import TOPUP_PREFIX, is_topup
+            from .models import MoneyFlowPayment
+            qr=MoneyFlowPayment.objects.select_related('flow').filter(qr_key=TOPUP_PREFIX+ma.ma,transfer_content=ma.ma,
+                method='BANK',flow__source_system='KHBL',flow__source_type='gold_bill_deposit',
+                flow__direction='IN',flow__is_void=False).exclude(status='cancelled').first()
+            if qr and is_topup(qr) and qr.flow not in sources:
+                sources.append(qr.flow)
+        return sources
     if ma.loai == CAM_DO and len(ma.ma) == 14:          # CD chiều IN (14 số); CD chiều OUT chưa nối phiếu
         return list(qs.filter(direction='IN', source_system='KHCD', source_bill_code=ma.ma))
     if ma.loai == STT:                                  # so 4 số cuối — đúng cả dạng 4 số trần lẫn yymmdd+00xxxx
@@ -174,8 +241,8 @@ def ket_qua(row):
     t = row.get('transaction_time')
     try:
         ngay = t.date() if hasattr(t, 'date') else dt.date.fromisoformat(str(t)[:10])
-    except ValueError:
-        ngay = None
+    except (ValueError, TypeError):
+        return None, ''
     ds = nhan_dien(row.get('description'), row.get('direction'), ngay)
     if not ds:
         return None, ''

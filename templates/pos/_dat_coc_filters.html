@@ -1,0 +1,18 @@
+{% load pos_extras %}
+{% if request.META.HTTP_HX_REQUEST %}{% include 'pos/_dat_coc_kpi_badges.html' with kpi_oob=True %}{% endif %}
+<div class="dc-tabs" role="tablist" aria-label="Phiếu đặt hàng">
+{% for key,label in tabs %}<button type="button" role="tab" aria-selected="{% if tab == key %}true{% else %}false{% endif %}" data-dc-tab="{{ key }}"{% if key == 'notifications' %} hx-get="{% url 'pos:dat_coc' %}?tab=notifications" hx-target="#dc-content" hx-sync="#dc-content:replace"{% endif %}>{{ label }}{% include 'pos/_dat_coc_tab_count.html' %}</button>{% endfor %}
+</div>
+<form id="dc-filter" class="dc-filters dc-filters--list" data-filter-version="{{ filter_version|default:1 }}" hx-get="{% url 'pos:dat_coc' %}" hx-target="#dc-content" hx-sync="#dc-content:replace">
+  <input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="page" value="{{ pager.number|default:1 }}">
+  <label class="dc-search">{{ form.q.label }}{{ form.q }}</label><label>{{ form.start.label }}{{ form.start }}</label><label>{{ form.end.label }}{{ form.end }}</label>{% if tab != 'applied' %}<label>{{ form.due.label }}{{ form.due }}</label>{% endif %}{% if tab == 'stock' or tab == 'samples' %}<label>{{ form.inventory.label }}{{ form.inventory }}</label>{% else %}<label>{{ form.sort.label }}{{ form.sort }}</label>{% endif %}
+  {{ form.quick }}<label>{{ form.progress.label }}{{ form.progress }}</label>{% if tab == 'stock' or tab == 'samples' %}<input type="hidden" name="source" value="">{% else %}<label>{{ form.source.label }}{{ form.source }}</label>{% endif %}
+  <label class="dc-filter-mine">{{ form.mine }} Của tôi</label>
+  <div class="dc-filter-actions"><button class="dc-btn dc-btn--primary" type="submit">Lọc</button><button class="dc-btn" type="button" data-dc-reset>Đặt lại</button><button type="button" class="dc-btn" data-dc-refresh title="Tải dữ liệu mới nhất">Làm mới</button></div>
+  <div class="dc-filter-help">
+    {% if form.quick.value %}{% for key,label in form.quick.field.choices %}{% if key == form.quick.value %}<button type="button" class="dc-quick-chip" data-dc-clear-work aria-label="Bỏ lọc {{ label }}">{{ label }} ×</button>{% endif %}{% endfor %}{% endif %}
+    Bỏ trống cả hai ngày để xem toàn bộ kỳ. Nhập một ngày để lọc từ hoặc đến ngày đó.
+  </div>
+</form>
+{% if form.errors %}<div class="dc-alert" role="alert">{{ form.errors }}</div>{% endif %}
+{% if error %}<div class="dc-alert" role="alert">{{ error }} <button class="dc-btn" data-dc-retry>Thử lại</button></div>{% endif %}

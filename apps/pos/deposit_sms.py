@@ -7,7 +7,7 @@ GĐ chốt 19/09/2026 (khung) · 20/09/2026 (lịch nhắc, Xem/XÓA):
     DS CHỜ  — tin của nguồn này trong sổ → XEM (thẻ tin theo mẫu, đúng biến thật) · XÓA (xóa hẳn dòng → phiếu
               trở lại DS CHỌN). Tin ĐÃ GỬI / đang gửi không xóa được (giữ dấu vết).
   LỊCH NHẮC — phiếu có tiến độ SẴN SÀNG (fulfilment 'ready'), "quá hẹn" = hôm nay − ngày hẹn:
-      san_sang  Thông báo hàng sẵn sàng — ngay khi phiếu sang SẴN SÀNG, không chờ tới ngày hẹn
+      san_sang  Thông báo hàng sẵn sàng — hôm nay − ngày hẹn từ 0 đến dưới 10 ngày
       nhac1     Nhắc lần 1 — quá hẹn ≥ 10 ngày
       nhac2     Nhắc lần 2 — quá hẹn ≥ 20 ngày
       nhac3     Nhắc lần 3 — quá hẹn ≥ 30 ngày
@@ -50,8 +50,8 @@ KHONG_MA_HOA = "khbl_no_cipher"
 GIO_VN = ZoneInfo("Asia/Ho_Chi_Minh")
 GIO_TU, GIO_DEN, GIO_MAC_DINH = 8, 20, 9          # khung giờ gửi — cùng mặc định trang Gửi SMS của Cầm đồ
 XUNG_HO_MAC_DINH = "Anh/Chị"
-# (khóa, số ngày QUÁ HẸN tối thiểu, nhãn) — từ nhẹ → nặng. None = không cần tới ngày hẹn.
-MUCS = [("san_sang", None, "Thông báo sẵn sàng"), ("nhac1", 10, "Nhắc lần 1"),
+# (khóa, số ngày QUÁ HẸN tối thiểu, nhãn) — từ nhẹ → nặng; sẵn sàng chỉ từ ngày hẹn.
+MUCS = [("san_sang", 0, "Thông báo sẵn sàng"), ("nhac1", 10, "Nhắc lần 1"),
         ("nhac2", 20, "Nhắc lần 2"), ("nhac3", 30, "Nhắc lần 3")]
 THU_TU = {k: i for i, (k, _, _) in enumerate(MUCS)}
 NHAN_MUC = {k: n for k, _, n in MUCS}
@@ -68,8 +68,7 @@ NHAN_TIN = {"queued": "Chờ gửi", "retry": "Chờ gửi lại", "sending": "�
             "cancelled": "Đã hủy"}
 # Lọc theo TIẾN ĐỘ (fulfilment — cùng nhãn cột trạng thái trang Đặt-cọc), KHÔNG theo Status của PMV: GĐ chốt 20/09/2026
 # "Hàng sẵn sàng" chỉ là tiến độ 'ready' (có ở cả phiếu R/W/P); phiếu R mà tiến độ 'delivered' = "Hoàn thành - đặt" không lấy.
-TRANG_THAI_PHIEU = [("ready", "Hàng sẵn sàng"), ("waiting", "Đơn mới"), ("ordering", "Đang đặt hàng"),
-                    ("partial", "Giao một phần"), ("delivered", "Hoàn thành - đặt"), ("", "Tất cả")]
+TRANG_THAI_PHIEU = [("ready", "Hàng sẵn sàng")]
 
 
 # ─────────────────────────── tiện ích (chép khuôn KHCD) ───────────────────────────
@@ -159,14 +158,13 @@ def doc_gio(chuoi):
 
 
 # ─────────────────────────── dữ liệu + lịch nhắc ───────────────────────────
-def phieu_coc():
+def phieu_coc(*, refresh=False):
     """Toàn bộ phiếu cọc — CÙNG nguồn với danh sách trang Đặt-cọc (snapshot đọc từ máy KK, có bộ nhớ đệm)."""
     from apps.pmv.client import PmvClient
     from . import deposit_workspace as W
-    from .deposit_operations import overlay
-
     c = PmvClient(tag="datcoc-sms")
-    return W.classify(overlay(W.prepare(W.read_snapshot(c)), c.target))
+    rows, _ = W.workspace_rows(c, W.read_snapshot(c, refresh=refresh), notices=False)
+    return rows
 
 
 def tin_theo_phieu(trn_ids):
@@ -189,6 +187,12 @@ def xet_lich(r, tin, hom_nay=None, bay_gio=None):
     qua = (hom_nay - hen).days if hen else None
     if r.get("fulfilment") != "ready":
         return {"muc": "", "qua_han": qua, "ly_do": "Chưa phải tiến độ Hàng sẵn sàng"}
+    if r.get('reminder_blocked'):
+        return {"muc": "", "qua_han": qua, "ly_do": r.get('review_warning') or 'Phiếu đã liên kết hóa đơn'}
+    if qua is None:
+        return {"muc": "", "qua_han": qua, "ly_do": "Chưa có ngày hẹn"}
+    if qua < 0:
+        return {"muc": "", "qua_han": qua, "ly_do": "Chưa đến ngày hẹn"}
     toi = "san_sang"
     for k, nguong, _ in MUCS[1:]:
         if nguong is not None and qua is not None and qua >= nguong:
@@ -205,20 +209,32 @@ def xet_lich(r, tin, hom_nay=None, bay_gio=None):
     return {"muc": toi, "qua_han": qua, "ly_do": ""}
 
 
+def selection(r, messages, today, now):
+    """Trước hẹn chỉ tạo thủ công, tuân thủ cùng điều kiện và chống trùng khi lưu."""
+    result = xet_lich(r, messages, today, now)
+    if result['qua_han'] is not None and result['qua_han'] < 0:
+        manual = xet_lich(dict(r, promise_date=today), messages, today, now)
+        result['manual'] = bool(manual['muc'])
+        if not result['manual']:
+            result['ly_do'] = manual['ly_do']
+    return result
+
+
 def ung_vien(p):
-    """DS CHỌN: tt (tiến độ, mặc định 'ready') · d1/d2 (ngày đặt) · q · tin ('can' = chỉ phiếu TỚI HẠN một mức nhắc)."""
+    """DS CHỌN: luôn ready; lọc chính xác mức đang tới hạn và từ khóa."""
+    from .bill_code_search import bill_code_variants
+    from . import deposit_orders as O
     rows = phieu_coc()
-    tt, q = p.get("tt", "ready"), (p.get("q") or "").strip().casefold()
-    d1, d2, tin_loc = p.get("d1") or "", p.get("d2") or "", p.get("tin", "can")
+    q = (p.get("q") or "").strip().casefold()
+    muc_loc = p.get("muc", "")
+    if muc_loc not in NHAN_MUC: muc_loc = ""
+    bill_keys = bill_code_variants(q) if q else ()
     chon = []
     for r in rows:
-        if tt and r.get("fulfilment") != tt:
+        if r.get("fulfilment") != "ready":
             continue
-        ngay = r.get("TrnDate")
-        ngay_s = ngay.strftime("%Y-%m-%d") if hasattr(ngay, "strftime") else str(ngay or "")[:10]
-        if (d1 and ngay_s < d1) or (d2 and ngay_s > d2):
-            continue
-        if q and not any(q in str(r.get(k) or "").casefold() for k in ("TrnID", "BillCode", "CustName", "Phone")):
+        if q and not (any(q in str(r.get(k) or "").casefold() for k in ("TrnID", "CustName", "Phone"))
+                      or any(code in str(r.get("BillCode") or "").casefold() for code in bill_keys)):
             continue
         chon.append(r)
     tin = tin_theo_phieu([r["TrnID"] for r in chon])
@@ -227,8 +243,11 @@ def ung_vien(p):
     out = []
     for r in chon:
         ds = tin.get(r["TrnID"], [])
-        lich = xet_lich(r, ds, hom_nay, bay_gio)
-        if tin_loc == "can" and not lich["muc"]:
+        lich = selection(r, ds, hom_nay, bay_gio)
+        chua_hen = lich.get('manual', False)
+        if muc_loc:
+            if lich["muc"] != muc_loc: continue
+        elif not lich["muc"] and not chua_hen:
             continue
         try:
             XH.chuan_hoa_sdt(r.get("Phone"))
@@ -238,12 +257,13 @@ def ung_vien(p):
         cuoi = ds[-1] if ds else None
         out.append({"trn": r["TrnID"], "ma": r.get("BillCode") or r["TrnID"], "ngay": r.get("TrnDate"),
                     "khach": r.get("CustName") or "", "sdt": r.get("Phone") or "", "sdt_ok": sdt_ok,
+                    "loai": r.get("order_kind_name") or O.ORDER_KINDS[O.order_kind(r.get('items',[]),r.get('fulfilment',''))],
                     "trang_thai": r.get("state_name") or r.get("Status"), "hen": r.get("promise_date"),
-                    "qua_han": lich["qua_han"], "muc": lich["muc"], "nhan_muc": NHAN_MUC.get(lich["muc"], ""),
+                    "qua_han": lich["qua_han"], "chua_hen": chua_hen, "muc": lich["muc"], "nhan_muc": NHAN_MUC.get(lich["muc"], ""),
                     "ly_do": lich["ly_do"] or ("" if sdt_ok else "Không có SĐT di động hợp lệ"),
                     "tin": f"{NHAN_MUC[muc_cua_tin(cuoi)]} · {NHAN_TIN.get(cuoi.status, cuoi.status)}" if cuoi else "",
-                    "chon_duoc": bool(lich["muc"]) and sdt_ok})
-    out.sort(key=lambda x: (-(x["qua_han"] or -9999), str(x["ngay"] or "")), reverse=False)
+                    "chon_duoc": (bool(lich["muc"]) or chua_hen) and sdt_ok})
+    out.sort(key=lambda x: (-(x["qua_han"] if x["qua_han"] is not None else -9999), str(x["ngay"] or ""), x["trn"]))
     return out
 
 
@@ -255,10 +275,13 @@ def ds_cho(p):
     if ctt in TRANG_THAI_TIN:
         qs = qs.filter(status__in=TRANG_THAI_TIN[ctt])
     cq = (p.get("cq") or "").strip().casefold()
+    if cq:
+        from django.db.models import Q
+        qs = qs.filter(Q(trn_id__icontains=cq) | Q(bill_code__icontains=cq) |
+                       Q(customer_name__icontains=cq) | Q(customer_phone__icontains=cq) |
+                       Q(recipient_masked__icontains=cq))
     out = []
     for m in qs.order_by("scheduled_at", "id")[:300]:
-        if cq and not any(cq in str(v or "").casefold() for v in (m.trn_id, m.bill_code, m.customer_name, m.recipient_masked)):
-            continue
         out.append({"id": m.pk, "gio": timezone.localtime(m.scheduled_at) if m.scheduled_at else None, "trn": m.trn_id,
                     "ma": m.bill_code, "khach": m.customer_name, "sdt": m.recipient_masked,
                     "muc": NHAN_MUC[muc_cua_tin(m)], "status": m.status, "nhan": NHAN_TIN.get(m.status, m.status),
@@ -281,7 +304,7 @@ def _gioi_tinh(cust_ids):
     return {r["CustID"]: (None if r.get("Gender") is None else bool(r["Gender"])) for r in rows}
 
 
-def tao(trn_ids, gio, user):
+def tao(trn_ids, gio, user, muc_filter=""):
     """Xếp tin cho các phiếu đã chọn, mỗi phiếu ĐÚNG mức đang tới hạn. Trả (tạo mới, mở lại, [lý do bỏ qua])."""
     from apps.oa import xep_hang as XH
     from apps.oa.models import ZaloMessage
@@ -294,7 +317,8 @@ def tao(trn_ids, gio, user):
         raise ValueError(f"Chưa có mẫu ZNS {MAU} trong zalo_templates.")
     if not trn_ids:
         raise ValueError("Chưa chọn phiếu nào.")
-    theo_trn = {r["TrnID"]: r for r in phieu_coc()}
+    trn_ids = list(dict.fromkeys(trn_ids))
+    theo_trn = {r["TrnID"]: r for r in phieu_coc(refresh=True)}
     tin = tin_theo_phieu(trn_ids)
     gioi = _gioi_tinh([theo_trn[t].get("CustID") for t in trn_ids if t in theo_trn])
     bay_gio = timezone.now()
@@ -306,11 +330,16 @@ def tao(trn_ids, gio, user):
             bo.append(f"{trn}: không còn trong danh sách phiếu cọc")
             continue
         ma = r.get("BillCode") or trn
-        lich = xet_lich(r, tin.get(trn, []), bay_gio=bay_gio)
+        lich = selection(r, tin.get(trn, []), timezone.localdate(), bay_gio)
+        if lich.get('manual') and not muc_filter:
+            lich['muc'] = 'san_sang'
         if not lich["muc"]:
             bo.append(f"{ma}: {lich['ly_do']}")
             continue
         muc = lich["muc"]
+        if muc_filter and muc != muc_filter:
+            bo.append(f"{ma}: mức nhắc vừa thay đổi, tải lại danh sách")
+            continue
         try:
             _digits, local, masked, ph = XH.chuan_hoa_sdt(r.get("Phone"))
         except ValueError:
@@ -323,12 +352,14 @@ def tao(trn_ids, gio, user):
         khoa = dedupe(trn, muc)
         cu = ZaloMessage.objects.filter(dedupe_key=khoa, source_type=NGUON).first()
         if cu:      # cùng mức từng hủy / lỗi → mở lại CHÍNH dòng cũ (dedupe_key UNIQUE); đã gửi thì xet_lich đã chặn
-            ZaloMessage.objects.filter(pk=cu.pk, source_type=NGUON).exclude(status__in=KHONG_XOA).update(
+            changed = ZaloMessage.objects.filter(pk=cu.pk, source_type=NGUON).exclude(status__in=CON_HIEU_LUC).update(
                 status="queued", scheduled_at=gio, template_data_json=bien_json, customer_name=bien["customer_name"],
                 customer_phone=local, recipient_masked=masked, recipient_hash=ph, source_status=muc, attempt_count=0,
                 next_retry_at=None, error_code=None, error_message=None, cancelled_at=None, cancel_reason=None,
                 created_at=bay_gio, updated_at=bay_gio)
-            mo += 1
+            if not changed:
+                bo.append(f"{ma}: tin đã được xử lý")
+            mo += changed
             continue
         ngay = r.get("TrnDate")
         try:
@@ -404,8 +435,9 @@ def _ctx(request, p, tin_bao="", loi=""):
 
 def _tham_so(request):
     src = request.POST if request.method == "POST" else request.GET
-    return {"tt": src.get("tt", "ready"), "d1": src.get("d1", ""), "d2": src.get("d2", ""), "q": src.get("q", ""),
-            "tin": src.get("tin", "can"), "ctt": src.get("ctt", "cho"), "cq": src.get("cq", "")}
+    muc = src.get("muc", "")
+    return {"tt": "ready", "muc": muc if muc in NHAN_MUC else "", "q": src.get("q", ""),
+            "ctt": src.get("ctt", "cho"), "cq": src.get("cq", "") }
 
 
 @require_GET
@@ -421,7 +453,7 @@ def tao_view(request):
     authorize(request, "can_edit")
     p = _tham_so(request)
     try:
-        them, mo, bo = tao(request.POST.getlist("trn"), doc_gio(request.POST.get("gio")), request.user)
+        them, mo, bo = tao(request.POST.getlist("trn"), doc_gio(request.POST.get("gio")), request.user, muc_filter=p["muc"])
     except ValueError as exc:
         return render(request, "pos/_dat_coc_sms.html", _ctx(request, p, loi=str(exc)))
     tin = f"Đã xếp {them} tin mới" + (f", mở lại {mo} tin" if mo else "") + " vào DS CHỜ."
@@ -448,3 +480,19 @@ def xem_view(request, mid=0):
     authorize(request)
     m = ZaloMessage.objects.filter(pk=mid, source_type=NGUON).first() if mid else None
     return render(request, "pos/_dat_coc_sms_the.html", {"t": the_tin(m)})
+
+
+def sent_summaries(ids):
+    """Chỉ tin đã gửi/nhận/xem, không dùng ngày lịch gửi hoặc mốc nhắc dự kiến."""
+    from apps.oa.models import ZaloMessage
+    records=ZaloMessage.objects.filter(source_type=NGUON,trn_id__in=ids,status__in=TRANG_THAI_TIN['gui']).order_by('trn_id','-sent_at','-id').values('trn_id','source_status','sent_at')
+    latest={};counts={}
+    for m in records:
+        key=m['trn_id'];counts[key]=counts.get(key,0)+1;latest.setdefault(key,m)
+    result={}
+    for key,m in latest.items():
+        level=str(m['source_status'] or '')
+        number=int(level[4:]) if level.startswith('nhac') and level[4:].isdigit() else counts[key]
+        day=timezone.localtime(m['sent_at']).strftime('%d/%m/%Y') if m['sent_at'] else 'Chưa rõ ngày gửi'
+        result[key]=f'{day} - Nhắc lần {number}'
+    return result

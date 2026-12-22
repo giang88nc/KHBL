@@ -24,7 +24,7 @@ PREFIX = '/camdo/khach-hang/popup/api/'
 ASSETS = {'css/fonts.css', 'css/khbl.css', 'js/vendor/htmx.min.js',
           'js/vn_text.js', 'js/cccd.js', 'js/khbl.js'}
 METHODS = {'khach_them': 'GET', 'khach_sua': 'GET', 'khach_luu': 'POST',
-           'khach_kiem_sdt': 'GET', 'khach_qr_phan_tich': 'POST',
+           'khach_kiem_sdt': 'GET', 'khach_qr_phan_tich': 'POST', 'khach_qr_doc_anh': 'POST',
            'khach_anh': 'GET', 'khach_anh_cat': 'POST', 'khach_anh_cat_luu': 'POST'}
 MAX_BODY = 48 * 1024 * 1024
 
@@ -154,6 +154,7 @@ def dispatch(payload, user, client):
         else:
             handler = {'khach_kiem_sdt': views.khach_kiem_sdt,
                        'khach_qr_phan_tich': views.khach_qr_phan_tich,
+                       'khach_qr_doc_anh': views.khach_qr_doc_anh,
                        'khach_anh_cat': views_thau.khach_anh_cat,
                        'khach_anh_cat_luu': views_thau.khach_anh_cat_luu}[name]
             response = handler(request)

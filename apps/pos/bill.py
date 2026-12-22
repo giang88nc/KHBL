@@ -91,24 +91,46 @@ def dong_ban_tu_phieu(r):
     return M.dec(r.get("SellAmount")), {k: r[k] for k in COT_DONG_BAN if r.get(k) is not None}
 
 
-def dong_doi(gold_code, gold_desc, tong_tl, tl_hot, gia, price_unit="L", doi_ngang=False):
+def dong_doi(gold_code, gold_desc, tong_tl, tl_hot, gia, price_unit="L", doi_ngang=False, dirty=0):
     """1 dòng VÀNG ĐỔI (dẻ khách đưa). tl_vàng = tổng TL − TL hột.
     doi_ngang=True: dòng này định GIÁ BÁN RA (đổi ngang cùng tuổi vàng) — chỉ để đánh dấu/hiệu ứng,
     PMV vẫn nhận là 1 dòng TRN_RT_BUYSELL_BUYGOLD với BuyRate = giá bán ra."""
     tong_tl, tl_hot = M.dec(tong_tl), M.dec(tl_hot)
-    tl_vang = tong_tl - tl_hot
+    dirty = M.dec(dirty)
+    tl_vang = tong_tl - tl_hot - dirty
+    if dirty < 0 or tl_hot < 0 or tl_vang <= 0:
+        raise ValueError('TL vàng sau trừ hột và hao phải lớn hơn 0.')
     tien = M.buy_amount_in_bill(tl_vang, gia, 100, price_unit)
     return tien, {
         "GoldCode": gold_code, "GoldDesc": gold_desc, "PriceUnit": price_unit,
         "TotalGoldWeight": tong_tl, "DiamondWeight": tl_hot, "GoldWeight": tl_vang,
-        "Dirty": "0.00", "TruDoTrenChi": "0.00", "BuyRate": M.dec(gia), "BuyAmount": tien,
+        "Dirty": dirty, "TruDoTrenChi": "0.00", "BuyRate": M.dec(gia), "BuyAmount": tien,
         "PercentValue": "100.00", "GCatNi": gold_code, "DiamondPrice": "0.000",
         "DoiNgang": "1" if doi_ngang else "0",
     }
 
 
 def dong_doi_tu_phieu(r):
-    return M.dec(r.get("BuyAmount")), {k: r[k] for k in COT_DONG_DOI if r.get(k) is not None}
+    row = {k: r[k] for k in COT_DONG_DOI if r.get(k) is not None}
+    if r.get('DoiNgang') is not None:
+        row['DoiNgang'] = str(r['DoiNgang'])
+    return M.dec(r.get("BuyAmount")), row
+
+
+def khoi_phuc_doi_ngang(ban, doi):
+    """Khôi phục nhãn UI từ loại/giá/đơn vị và hạn mức đã lưu, không tính lại tiền."""
+    budget = {}
+    for _, row in ban:
+        key = (M.de_base(row.get('GoldCode')), (row.get('PriceUnit') or 'L').upper(), M.dec(row.get('SellRate')))
+        budget[key] = budget.get(key, M.D0) + M.dec(row.get('GoldReal'))
+    for _, row in doi:
+        key = (M.de_base(row.get('GoldCode')), (row.get('PriceUnit') or 'L').upper(), M.dec(row.get('BuyRate')))
+        weight = M.dec(row.get('GoldWeight'))
+        if 'DoiNgang' not in row:
+            row['DoiNgang'] = '1' if key[0] and key[2] > 0 and 0 < weight <= budget.get(key, M.D0) else '0'
+        if row['DoiNgang'] == '1':
+            budget[key] = max(M.D0, budget.get(key, M.D0) - weight)
+    return doi
 
 
 # ─────────────────────────── tính tiền ───────────────────────────
@@ -156,7 +178,7 @@ def doc(trn_id, c=None):
         contact_rows=c.query('SELECT Phone FROM I_CUSTOMER WITH (NOLOCK) WHERE CustID=?',(h['CustID'],))
         h=dict(h,Phone=(contact_rows[0].get('Phone') if contact_rows else '') or '')
     ban = [dong_ban_tu_phieu(x) for x in b["lines"]]
-    doi = [dong_doi_tu_phieu(x) for x in b["old_gold"]]
+    doi = khoi_phuc_doi_ngang(ban, [dong_doi_tu_phieu(x) for x in b["old_gold"]])
     return {
         "trn_id": h["TrnID"], "bill_code": h.get("BillCode") or "",
         "status": h.get("Status"), "ten_trang_thai": TEN_TRANG_THAI.get(h.get("Status"), h.get("Status")),
@@ -448,7 +470,7 @@ def mo_lai(trn_id, *, user_id, c=None):
         p_TrnDateTime_Upd_GDN=PmvClient.MOC_TRONG, p_Type="0" if da_vao_ket else "1")
     from .deposit_application import linked_ids
     from .deposit_completion import after_detach
-    after_detach(c,linked_ids(c,trn_id),str(user_id))
+    after_detach(c,linked_ids(c,trn_id),str(user_id),invoice_id=trn_id)
     # Đơn về nháp ⇒ dòng ZNS đang chờ phải HỦY, nếu không sẽ thành tin mồ côi và được gửi khi
     # Giám đốc duyệt bước 2. Hủy = CẬP NHẬT status='cancelled', KHÔNG xóa dòng.
     try:
@@ -479,7 +501,7 @@ def huy(trn_id, *, user_id, c=None):
         p_TrnID=trn_id, p_UserUpd=user_id,
         p_TrnDateTime_Upd_GDN=PmvClient.MOC_TRONG, p_LogDel="0")
     from .deposit_completion import after_detach
-    after_detach(c,deposits_to_release,str(user_id))
+    after_detach(c,deposits_to_release,str(user_id),invoice_id=trn_id)
     # Đơn bị XÓA ⇒ đổi lý do hủy sang 'source_deleted'. Móc này chỉ chạy sau khi đã qua mo_lai()
     # (huy() từ chối đơn C) nên dòng thường ĐANG cancelled — huy_xep_hang vẫn cập nhật lý do.
     try:
@@ -496,7 +518,7 @@ def huy(trn_id, *, user_id, c=None):
 # chỉ UPDATE CashPay/CardPay + TRN_TILL_TXN_Upd sửa dòng VND két — GĐ chốt KHÔNG cần dòng TRN_RT_BUYGOLD_CardPay]
 # → T_TILL_TXN_Proc (P + T_TILL_BAL). Hủy: mo_lai_thau / huy_thau bên dưới. Mọi bước ĐỌC LẠI kiểm chứng (bẫy rc=0 im lặng).
 THAU_COT = ("t.TrnID, t.BillCode, t.TrnDate, t.TrnTime, t.CustID, t.EmpID, t.TillID, t.GoldCode, t.GoldWeight, "
-            "t.DiamondWeight, t.BuyRate, t.PercentValue, ISNULL(t.AddMoney,0) AS AddMoney, t.TotalAmount, t.Notes, t.Status, "
+            "t.DiamondWeight, ISNULL(t.Dirty,0) AS Dirty, t.BuyRate, t.PercentValue, ISNULL(t.AddMoney,0) AS AddMoney, t.TotalAmount, t.Notes, t.Status, "
             "t.IsDel, ISNULL(t.CashPay,0) AS CashPay, ISNULL(t.CardPay,0) AS CardPay, t.WeightUnit, t.TrnDateTime_Upd, "
             "ISNULL(k.CustName,'') AS CustName, ISNULL(k.Phone,'') AS Phone, ISNULL(k.Address,'') AS Address, "
             "ISNULL(k.CMND,'') AS CMND, ISNULL(e.EmpName,'') AS EmpName, ISNULL(g.GoldDesc, t.GoldCode) AS GoldDesc")
@@ -513,14 +535,14 @@ def phieu_thau(trn_id, c=None, contact=True):
     return (DC.overlay("KHBL_BUYGOLD", r[0], c.target) if contact else r[0]) if r else None
 
 
-def _tham_so_thau(*, cust_id, emp_id, till_id, shop_id, user_id, gold_code, gw, dw, rate, pct, add_money, tien, notes):
+def _tham_so_thau(*, cust_id, emp_id, till_id, shop_id, user_id, gold_code, gw, dw, rate, pct, add_money, tien, notes, dirty=0):
     """Bộ tham số Ins/Upd y app (đo 373): TL ly đã trừ hột, giá nghìn/chỉ, tuổi %, GoldAge/AgeChange='1', CustPay=TotalAmount."""
     n = PmvClient.num
     return {
         "p_TrnDate": PmvClient.fmt_date(), "p_TrnTime": PmvClient.fmt_time(), "p_EmpID": emp_id,
         "p_CustID": cust_id or S.WALK_IN, "p_GoldCode": gold_code, "p_GoldWeight": n(gw, 3), "p_DiamondWeight": n(dw, 3),
         "p_BuyRate": n(rate, 3), "p_PercentValue": n(pct, 2), "p_TotalAmount": PmvClient.money(tien), "p_Notes": notes or "",
-        "p_Status": None, "p_IsDel": "0", "p_CreatedBy": user_id, "p_CreatedDate": PmvClient.fmt_date(), "p_Dirty": "0",
+        "p_Status": None, "p_IsDel": "0", "p_CreatedBy": user_id, "p_CreatedDate": PmvClient.fmt_date(), "p_Dirty": n(dirty, 3),
         "p_ShopID": shop_id, "p_AddMoney": PmvClient.money(add_money), "p_GoldAge": "1", "p_TruLai": "0", "p_TruGia": "0",
         "p_AgeChange": "1", "p_Debt_Bal": "0", "p_CustPay": PmvClient.money(tien), "p_Debt_Bal_New": "0",
         "p_GoldWeightChange": n(gw, 3), "p_TillID": till_id, "p_TruDoTrenChi": "0", "p_PriceCcy": "VND", "p_CcyRate": "1000",
@@ -529,17 +551,19 @@ def _tham_so_thau(*, cust_id, emp_id, till_id, shop_id, user_id, gold_code, gw, 
 
 
 def luu_thau(*, trn_id="", cust_id, emp_id, till_id, shop_id, user_id, gold_code, gw, dw=0, rate, pct=100,
-             add_money=0, notes="", unit="L", c=None, contact_intent=None, on_created=None):
+             add_money=0, notes="", unit="L", c=None, contact_intent=None, on_created=None, dirty=0):
     """LƯU NHÁP phiếu thâu (Status W). trn_id trống → TRN_RT_BUYGOLD_Ins (vendor sinh TrnID + BillCode ngay);
     có trn_id → TRN_RT_BUYGOLD_Upd với mốc khóa lạc quan (phiếu C → vendor từ chối B-002). Trả dòng phiếu đọc lại."""
     c = c or S.client("luu_thau")
+    if M.dec(gw) <= 0 or M.dec(dw) < 0 or M.dec(dirty) < 0:
+        raise ValueError('Trọng lượng vàng phải dương; hột và trừ dơ phải không âm.')
     if not (till_id and user_id and shop_id and emp_id):
         raise ValueError("Tài khoản chưa gắn két / tiệm PMV hoặc chưa chọn nhân viên — không lập phiếu được")
     tien = M.buy_amount_standalone(gw, rate, pct, add_money, unit, c)
     if tien <= 0:
         raise ValueError("Tiền thâu phải lớn hơn 0")
     p = _tham_so_thau(cust_id=cust_id, emp_id=emp_id, till_id=till_id, shop_id=shop_id, user_id=user_id,
-                      gold_code=gold_code, gw=gw, dw=dw, rate=rate, pct=pct, add_money=add_money, tien=tien, notes=notes)
+                      gold_code=gold_code, gw=gw, dw=dw, rate=rate, pct=pct, add_money=add_money, tien=tien, notes=notes, dirty=dirty)
     if trn_id:
         cu = phieu_thau(trn_id, c, contact=False)
         if not cu or str(cu.get("IsDel")) != "0":

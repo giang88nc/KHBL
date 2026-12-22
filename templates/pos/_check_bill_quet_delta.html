@@ -1,0 +1,13 @@
+{% load pos_extras %}{% comment %}
+PHẦN THAY ĐỔI sau 1 lần quét (GĐ duyệt Đợt 2, 22/12/2026) — mọi mảnh là HTMX OOB, máy khách swap kiểu "none".
+Dòng bảng bọc trong <template> để trình duyệt phân tích đúng ngữ cảnh bảng. Thuật toán: check_bill._tra_delta.
+{% endcomment %}
+<div id="cb-kq" hx-swap-oob="innerHTML">{% include 'pos/_check_bill_kq.html' %}</div>
+{% if kpi %}{% include 'pos/_check_bill_kpi_da.html' with oob=True %}
+{% include 'pos/_check_bill_chan.html' with oob=True %}
+{% if do %}<small id="cb-ds-lech" hx-swap-oob="innerHTML">{% if kpi.thieu_lech %} · <b class="cb-lech">⚠ {{ kpi.thieu_lech }} HĐ lệch tiền</b>{% endif %}</small>{% endif %}
+{% if g.so == 1 %}{% include 'pos/_check_bill_nhom.html' with oob=True %}{% else %}{% include 'pos/_check_bill_nhom_dau.html' with oob=True %}
+<template><tbody id="cb-nhom-{{ g.css }}-rows" hx-swap-oob="afterbegin">{% include 'pos/_check_bill_nhom_dong.html' %}</tbody></template>
+{% for pk in bo_pk %}<template><tr hx-swap-oob='delete:#cb-nhom-{{ g.css }}-rows tr[data-cb-pk="{{ pk|stringformat:"d" }}"]'></tr></template>{% endfor %}{% endif %}
+{% if r %}<template>{% include 'pos/_check_bill_ds_dong.html' with oob=True %}</template>{% endif %}
+{% endif %}

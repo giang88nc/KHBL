@@ -34,7 +34,7 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
 <meta name="apple-mobile-web-app-title" content="CHECK GOLD">
 <link rel="manifest" href="{% url 'pos:check_gold_manifest' %}">
 <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
-<link rel="stylesheet" href="{% static 'css/check_gold.css' %}?v=20261222.4">
+<link rel="stylesheet" href="{% static 'css/check_gold.css' %}?v=20261223.1">
 <script defer src="{% static 'js/vendor/htmx.min.js' %}"></script>
 </head>
 <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
@@ -59,6 +59,7 @@ CHECK GOLD V4 (23/09/2026) — trang ĐỨNG RIÊNG, không đăng nhập, khôn
       <button type="button" hx-get="{% url 'pos:check_gold_popup' 'ck' %}" hx-include="#cg-ngay" hx-target="#cg-modal">₫ Chuyển khoản</button>
       <button type="button" hx-get="{% url 'pos:check_gold_popup' 'thau' %}" hx-include="#cg-ngay" hx-target="#cg-modal">⇩ Phiếu thâu</button>
       <button type="button" hx-get="{% url 'pos:check_gold_popup' 'ban' %}" hx-include="#cg-ngay" hx-target="#cg-modal">⇧ Phiếu bán</button>
+      <button type="button" hx-get="{% url 'pos:check_gold_popup' 'coc' %}" hx-include="#cg-ngay" hx-target="#cg-modal">◎ Phiếu cọc</button>
       <button type="button" hx-get="{% url 'pos:check_gold_popup' 'cam' %}" hx-include="#cg-ngay" hx-target="#cg-modal">◈ Cầm đồ</button>
     </nav>
   </header>

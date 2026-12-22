@@ -6,7 +6,8 @@ IN HÓA ĐƠN (+ SỬA khi đơn chốt hôm nay), bật/tắt theo trạng thá
   (THANH TOÁN → giữ đơn vừa chốt trên form; THANH TOÁN & IN → chốt + IN THẲNG từ cửa sổ này + form TRẮNG — 08/09 chiều)
 - đã chốt HÔM NAY (vừa chốt / mở lại) → XÓA (= hủy hóa đơn, passcode) · SỬA (passcode) · IN bật; TT & TT&IN tắt
   (IN → popup xem trước → 🖨 IN = in thẳng từ cửa sổ này + popup ẩn + phiếu TRẮNG — 08/09 chiều)
-- đã chốt NGÀY CŨ                  → tất cả TẮT, chỉ xem (mọi user)
+- đã chốt NGÀY CŨ                  → thao tác hóa đơn TẮT; 📝 vẫn mở/cập nhật phân loại
+📝 Phân loại: bật với mọi phiếu đã có mã PMV, gồm nháp/đã chốt và mọi ngày.
 Badge: ✎ ĐANG SỬA mã · 🔒 ĐÃ CHỐT dd/mm/yyyy HH:MM. Không còn KHÁCH TRẢ ở chân (đã có ở TÍNH TỔNG).
 {% endcomment %}
 <footer class="pg-ban__foot{% if phieu_chot %} pg-ban__foot--khoa{% endif %}">
@@ -27,7 +28,7 @@ Badge: ✎ ĐANG SỬA mã · 🔒 ĐÃ CHỐT dd/mm/yyyy HH:MM. Không còn KH�
 
   <span class="pg-ban__foot-sp"></span>
   <button class="khbl-btn khbl-btn--outline" type="button" aria-label="Phân loại hóa đơn"
-          {% if phieu_chot or not co_don or not g.trn_id %}disabled title="{% if phieu_chot %}Đơn đã thanh toán{% elif not co_don %}Chưa có đơn{% else %}Phiếu đang chờ lưu vào PMV{% endif %}"
+          {% if not co_don or not g.trn_id %}disabled title="{% if not co_don %}Chưa có đơn{% else %}Phiếu đang chờ lưu vào PMV{% endif %}"
           {% else %}title="Phân loại HĐ và ghi nhận tiền khách đưa" hx-get="{% url 'pos:ban_phan_loai' %}" hx-target="#modal-root" hx-disabled-elt="this"{% endif %}>📝</button>
   <button class="khbl-btn khbl-btn--gold" type="button" {% if phieu_chot or not co_don %}disabled title="{% if phieu_chot %}Đơn đã thanh toán{% else %}Chưa có đơn{% endif %}"{% endif %}
           hx-post="{% url 'pos:ban_thanh_toan' %}" hx-include="[name=document_phone]" hx-swap="none" hx-sync="closest footer:drop" hx-disabled-elt="this">💰 THANH TOÁN</button>

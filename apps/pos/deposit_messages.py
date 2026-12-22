@@ -75,9 +75,38 @@ def validate_provider_parameters(template, message, info):
 
 
 class QueueFilter(forms.Form):
-    day=forms.DateField(label='Ngày xem / lịch gửi',widget=forms.DateInput(attrs={'type':'date'},format='%Y-%m-%d'))
-    status=forms.ChoiceField(label='Trạng thái',required=False,choices=[('','Tất cả'),*STATUSES.items()])
-    q=forms.CharField(label='Khách / SĐT / phiếu',required=False,max_length=100)
+    d1=forms.DateField(label='Từ ngày',required=False,widget=forms.DateInput(attrs={'type':'date'},format='%Y-%m-%d'))
+    d2=forms.DateField(label='Đến ngày',required=False,widget=forms.DateInput(attrs={'type':'date'},format='%Y-%m-%d'))
+    from .deposit_sms import NHAN_TIN
+    status=forms.ChoiceField(label='Trạng thái',required=False,choices=[('','Tất cả'),*NHAN_TIN.items()])
+    key=forms.CharField(label='Mã phiếu / SĐT khách',required=False,max_length=100,widget=forms.TextInput(attrs={'placeholder':'TDC… hoặc số điện thoại'}))
+
+    def __init__(self, *args, statuses=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        values=list(dict.fromkeys([*self.NHAN_TIN,*(statuses or [])]))
+        self.fields['status'].choices=[('', 'Tất cả')]+[(v, f"{self.NHAN_TIN.get(v,v)} · {v}") for v in values if v]
+
+    def clean(self):
+        data=super().clean()
+        if data.get('d1') and data.get('d2') and data['d1']>data['d2']:
+            raise forms.ValidationError('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.')
+        return data
+
+
+def notification_rows(data):
+    """Chỉ đọc sổ hàng đặt; khoảng ngày lịch gửi theo giờ Việt Nam, cuối ngày bao gồm."""
+    from apps.oa.models import ZaloMessage, GIO_VN
+    from django.db.models import Q
+    from .deposit_sms import NGUON
+    rows=ZaloMessage.objects.filter(source_type=NGUON)
+    if data.get('d1'):
+        rows=rows.filter(scheduled_at__gte=dt.datetime.combine(data['d1'],dt.time.min,tzinfo=GIO_VN))
+    if data.get('d2'):
+        rows=rows.filter(scheduled_at__lt=dt.datetime.combine(data['d2']+dt.timedelta(days=1),dt.time.min,tzinfo=GIO_VN))
+    if data.get('status'): rows=rows.filter(status=data['status'])
+    q=data.get('key',data.get('q','')).strip()
+    if q: rows=rows.filter(Q(trn_id__icontains=q)|Q(bill_code__icontains=q)|Q(customer_phone__icontains=q))
+    return rows.select_related('template').order_by('-scheduled_at','-id')
 
 
 class TemplateForm(forms.ModelForm):
@@ -105,30 +134,34 @@ class TemplateForm(forms.ModelForm):
 @require_GET
 def listing(request):
     D.authorize(request)
-    c=PmvClient(tag='datcoc-messages')
-    params=request.GET.copy(); params.setdefault('day',timezone.localdate().isoformat())
-    form=QueueFilter(params)
-    rows=DepositMessage.objects.none()
-    suggested=[]; suggestion_error=''
-    if form.is_valid():
-        try:
-            source=W.classify(overlay(W.prepare(W.read_snapshot(c)),c.target))
-            suggested=R.suggestions(source,c.target,form.cleaned_data['day'],form.cleaned_data['q'])
-        except Exception:
-            suggestion_error='Chưa tải được phiếu để gợi ý. Hãy tải lại danh sách.'
-        rows=DepositMessage.objects.filter(target=c.target,planned_day=form.cleaned_data['day']).select_related('template').order_by('scheduled_at','id')
-        if form.cleaned_data['status']: rows=rows.filter(status=form.cleaned_data['status'])
-        else: rows=rows.exclude(status='cancelled')
-        if form.cleaned_data['q']:
-            from django.db.models import Q
-            q=form.cleaned_data['q']; rows=rows.filter(Q(trn_id__icontains=q)|Q(customer_name__icontains=q)|Q(phone__icontains=q))
+    from apps.oa.models import ZaloMessage
+    from .deposit_sms import NHAN_TIN, NHAN_MUC, muc_cua_tin
+    params=request.GET.copy()
+    today=timezone.localdate().isoformat()
+    params.setdefault('d1',today); params.setdefault('d2',today)
+    if 'key' not in params: params['key']=params.get('q','')
+    from .deposit_sms import NGUON
+    statuses=list(ZaloMessage.objects.filter(source_type=NGUON).order_by().values_list('status',flat=True).distinct())
+    form=QueueFilter(params,statuses=statuses)
+    rows=notification_rows(form.cleaned_data) if form.is_valid() else ZaloMessage.objects.none()
     pager=Paginator(rows,30).get_page(request.GET.get('page',1))
-    for row in pager: row.state_name=STATUSES.get(row.status,row.status)
-    return render(request,'pos/_dat_coc_messages.html' if request.headers.get('HX-Request') else 'pos/dat_coc.html',{'message_form':form,'queue':pager,'pager':pager,
-        'nav_active':'datcoc','suggestions':suggested,'suggestion_error':suggestion_error,
-        'tab':'notifications','tabs':D.O.TABS,'templates':DepositMessageTemplate.objects.all(),
-        'can_edit':D.allowed(request.user,'can_edit'),'can_approve':D.allowed(request.user,'can_approve'),
-        'oa_connected':bool(getattr(settings,'DATCOC_OA_ACCESS_TOKEN',''))})
+    for row in pager:
+        row.state_name=NHAN_TIN.get(row.status,row.status)
+        row.reminder_name=NHAN_MUC.get(muc_cua_tin(row),'Hàng đặt')
+    from .deposit_tab_badges import counts
+    # Tin nhắn vẫn tra được khi KK chậm. Chỉ tải lại huy hiệu sau khi đã hiện bảng.
+    tab_badges=counts(cache_only=True)
+    return render(request,'pos/_dat_coc_messages.html' if request.headers.get('HX-Request') else 'pos/dat_coc.html',{
+        'message_form':form,'queue':pager,'pager':pager,'nav_active':'datcoc',
+        'tab':'notifications','tabs':D.O.TABS,'tab_badges':tab_badges,'load_badges':tab_badges is None,
+        'can_edit':D.allowed(request.user,'can_edit')})
+
+
+@require_GET
+def badges(request):
+    D.authorize(request)
+    from .deposit_tab_badges import counts
+    return render(request,'pos/_dat_coc_async_badges.html',{'tab_badges':counts()})
 
 
 @require_http_methods(['GET','POST'])
@@ -136,8 +169,8 @@ def suggestion_edit(request, kind):
     if kind not in ('add','remove'): raise Http404
     D.authorize(request,'can_edit')
     c=PmvClient(tag='datcoc-reminder-list')
-    rows=W.classify(overlay(W.prepare(W.read_snapshot(c,refresh=True)),c.target))
-    active={r['TrnID']:r for r in rows if r['active']}
+    rows,_=W.workspace_rows(c,W.read_snapshot(c,refresh=True),notices=False)
+    active={r['TrnID']:r for r in rows if r['active'] and not r['reminder_blocked']}
     params=request.POST if request.method=='POST' else request.GET
     q=params.get('q','').strip().casefold()
     choices=[(pk,f"{pk} · {r.get('CustName') or ''} · {r.get('Phone') or ''}") for pk,r in active.items()
@@ -186,8 +219,18 @@ def template_edit(request, pk=0):
     return render(request,'pos/_dat_coc_action.html',ctx)
 
 
-def saved(message,tone='success'):
-    response=HttpResponse(''); response['HX-Trigger']=json.dumps({'depositSaved':{'message':message,'tone':tone}}); return response
+def saved(message,tone='success',*,sample_pk=None,pricing=None,stage=''):
+    payload={'message':message,'tone':tone}
+    if sample_pk and (stage in ('ready','cancelled','delivered','shipping','applied') or stage.startswith('cancel_')):
+        from .deposit_editor import held_samples
+        pending=held_samples(pricing)
+        if pending:
+            from django.urls import reverse
+            payload.update(message=f"{message} Còn {len(pending)} mẫu giao thợ. Chọn Trả kho khi đã nhận lại.",
+                           tone='warning',open_url=reverse('pos:dat_coc_popup',args=[sample_pk,'view']))
+    response=HttpResponse('')
+    response['HX-Trigger']=json.dumps({'depositSaved':payload})
+    return response
 
 
 @require_http_methods(['GET','POST'])
@@ -216,11 +259,11 @@ def approve_template(request,pk):
 def compose(request):
     D.authorize(request,'can_edit')
     c=PmvClient(tag='datcoc-compose'); snapshot=W.read_snapshot(c,refresh=request.method=='POST')
-    rows=W.classify(overlay(W.prepare(snapshot),c.target))
+    rows,_=W.workspace_rows(c,snapshot,notices=False)
     day_text=request.POST.get('day') or request.GET.get('day') or timezone.localdate().isoformat()
     try: day=dt.date.fromisoformat(day_text)
     except ValueError: day=timezone.localdate()
-    eligible=[r for r in rows if r['active']]
+    eligible=[r for r in rows if r['active'] and not r['reminder_blocked']]
     selected=request.POST.getlist('orders') if request.method=='POST' else request.GET.getlist('orders')
     if request.method=='GET' and not selected:
         selected=[r['TrnID'] for r in R.suggestions(rows,c.target,day)]
@@ -288,7 +331,8 @@ def compose(request):
 def edit(request,pk,kind):
     if kind not in ('edit','schedule','delete'): raise Http404
     D.authorize(request,'can_approve' if kind=='schedule' else 'can_edit')
-    target=PmvClient().target
+    c=PmvClient()
+    target=c.target
     message=DepositMessage.objects.select_related('template').filter(pk=pk,target=target).first()
     if not message: raise Http404
     class EditForm(forms.Form):
@@ -311,6 +355,8 @@ def edit(request,pk,kind):
                 before={'body':fresh.body,'status':fresh.status,'scheduled_at':str(fresh.scheduled_at)}
                 if kind=='delete': fresh.status='cancelled'; fresh.dedupe_key=None
                 else:
+                    from .deposit_application import assert_unlinked
+                    assert_unlinked(c,fresh.trn_id)
                     data=form.cleaned_data
                     fresh.phone=phone_number(data['phone']); fresh.parameters={k:data[k] for k in VARIABLES}
                     fresh.body=render_body(message.template,fresh.parameters); fresh.template_version=message.template.version
@@ -352,9 +398,18 @@ def send_due(target):
             template=message.template
             if template.status!='approved' or template.version!=message.template_version or template.approved_body_hash!=digest(template.body):
                 raise ValueError('Mẫu đã thay đổi hoặc chưa được duyệt; cần kiểm tra lại tin.')
-            c=PmvClient(target,tag='datcoc-oa-send'); h=D.header(c,message.trn_id)
-            if not h: raise ValueError('Phiếu không còn tồn tại.')
-            current=W.classify(overlay(W.prepare({'headers':[h],'items':{h['TrnID']:[D.O.item_info(i) for i in D.lines(c,h['TrnID'])]}}),target))[0]
+            from .deposit_money import financial
+            from .deposit_review import annotate
+            c=PmvClient(target,tag='datcoc-oa-send')
+            evidence = financial(c, message.trn_id)
+            h = evidence['h']
+            current = W.prepare({'headers':[h],'items':{h['TrnID']:D.lines(c,h['TrnID'])}})[0]
+            current.update(application_links=evidence['links'],application_changes=evidence['changes'],
+                           money_confirmed=evidence['confirmed'],settlement_valid=evidence['settlement_valid'],
+                           direct_valid=evidence['direct_valid'],application_applied=evidence['applied'])
+            current = W.classify(annotate(overlay([current],target),c))[0]
+            if current['reminder_blocked']:
+                raise ValueError(current['review_warning'] or 'Phiếu đã liên kết HĐ. Dừng nhắc khách.')
             if not current['active']: raise ValueError('Phiếu đã giao/hủy. Dừng nhắc khách.')
             if message.purpose=='ready' and current['fulfilment']!='ready': raise ValueError('Hàng chưa sẵn sàng hoặc tiến độ đã thay đổi.')
             promise=current['promise_date'].strftime('%d/%m/%Y') if current['promise_date'] else 'xin liên hệ tiệm'

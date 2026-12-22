@@ -51,6 +51,19 @@ def g_gio(ban, doi, pay_method='bank', tien_mat=''):
 class TongCuaTraKhachTests(TransactionTestCase):
     """cart.tong_cua: chia tiền mặt + CK khi tiệm trả khách; chiều khách trả giữ y cũ."""
 
+    def test_cash_sau_khi_mo_lai_khong_bien_chenh_lech_thanh_ck(self):
+        for ban, doi, cu in [(39544000, 0, '25350000'), (4400000, 0, '4312000'),
+                             (1000000, 1000000, '500000'), (1000000, 5000000, '500000')]:
+            with self.subTest(ban=ban, doi=doi):
+                t = cart.tong_cua(g_gio(ban, doi, pay_method='cash', tien_mat=cu))
+                self.assertEqual((t['tien_mat'], t['tien_ck']), (ban - doi, 0))
+
+    def test_tach_tien_chu_dong_van_giu_so_da_nhap(self):
+        for mode in ('mixed', 'card', 'bank'):
+            with self.subTest(mode=mode):
+                t = cart.tong_cua(g_gio(4400000, 0, pay_method=mode, tien_mat='4312000'))
+                self.assertEqual((t['tien_mat'], t['tien_ck']), (4312000, 88000))
+
     def test_tra_khach_mac_dinh_ck_toan_bo(self):
         t = cart.tong_cua(g_gio(10_000_000, 20_000_000))
         self.assertEqual((t['khach_tra'], t['tien_mat'], t['tien_ck']), (-10_000_000, 0, -10_000_000))
@@ -396,7 +409,7 @@ class FormInTests(TransactionTestCase):
         self.assertEqual(MoneyFlowPayment.objects.count(), 0)
 
     def test_tao_qr_vo_han_khong_vuot_con_lai(self):
-        """GĐ chốt 19/09 tối: TẠO QR theo số nhập, bao nhiêu lần cũng được, không vượt phần còn phải thanh toán."""
+        """Không giới hạn số lần thu. Chặn QR trùng chưa xác minh và số tiền vượt phần còn lại."""
         from apps.pos.models import MoneyFlowPayment
         self.gio(tien_mat='4000000')
         r = self.goi('6.000.000')
@@ -405,10 +418,19 @@ class FormInTests(TransactionTestCase):
         self.assertEqual((lenh.method, lenh.status, lenh.amount, lenh.bank_account, lenh.transfer_content, lenh.flow_id),
                          ('BANK', 'ready', 6_000_000, '666141168', '260919000195', self.flow.pk))
         self.assertIn('260919000195', lenh.qr_payload)
-        self.assertEqual(self.goi('6.000.000').status_code, 200)          # cùng số → dùng lại, không đẻ thêm dòng
-        self.assertEqual(MoneyFlowPayment.objects.count(), 1)
+        original = lenh.pk, lenh.qr_key, lenh.qr_payload, lenh.updated_at
+        duplicate = self.goi('6.000.000')
+        self.assertEqual(duplicate.status_code, 409)  # goi() mô phỏng nhánh báo lỗi của form
+        self.assertIn('Đang chờ xác minh', duplicate.content.decode())
+        self.assertIn('Mở lại QR', duplicate.content.decode())
+        saved = MoneyFlowPayment.objects.get()
+        self.assertEqual((saved.pk, saved.qr_key, saved.qr_payload, saved.updated_at), original)
+        self.assertEqual(saved.status, 'ready')
         self.assertEqual(self.goi('2.500.000').status_code, 200)          # số khác → QR mới, QR cũ vẫn giữ để nhận tiền
         self.assertEqual(MoneyFlowPayment.objects.count(), 2)
+        lenh.refresh_from_db()
+        self.assertEqual((lenh.status, lenh.active_key), ('superseded', None))
+        self.assertEqual(MoneyFlowPayment.objects.filter(status='ready').count(), 1)
         r = self.goi('10.000.001')
         self.assertEqual(r.status_code, 409)
         self.assertIn('vượt phần còn phải thanh toán', r.content.decode())
@@ -429,6 +451,70 @@ class FormInTests(TransactionTestCase):
         self.assertEqual([(q['amount'], q['checked']) for q in tt['ds']], [(4_000_000, False), (6_000_000, True)])
         self.assertEqual((tt['da_nhan'], tt['con_lai']), (6_000_000, 4_000_000))
         self.assertEqual(self.goi('4.000.001').status_code, 409)          # còn lại chỉ 4tr
+
+    def test_giu_cho_chua_phai_da_nhan_va_chi_check_sau_applied(self):
+        from apps.pos.models import MoneyFlowBankReceipt
+        g = self.gio()
+        self.assertEqual(self.goi().status_code, 200)
+        p = MoneyFlowBankReceipt.objects.create(flow=self.flow, notification_id=1, bank_identity='in1',
+            amount=10_000_000, bank_account='666141168', status='pending', evidence={'bank_name': 'ACB'})
+        tt = CK.qr_in_tinh_trang(g)
+        self.assertFalse(tt['ds'][0]['checked'])
+        self.assertTrue(tt['pending'])
+        self.assertEqual((tt['da_nhan'], tt['con_lai'], CK.bang_chung(g)), (0, 10_000_000, []))
+        modal = CK.ban_in_qr_xem(self.req, tt['ds'][0]['pk']).content.decode()
+        self.assertIn('Không chuyển lại tiền', modal)
+        self.assertNotIn('data:image/png;base64,', modal)
+        self.assertNotIn('Tạo QR', modal)
+        p.status = 'applied'
+        p.save(update_fields=['status'])
+        tt = CK.qr_in_tinh_trang(g)
+        self.assertTrue(tt['ds'][0]['checked'])
+        self.assertFalse(tt['pending'])
+        self.assertEqual((tt['da_nhan'], tt['con_lai'], len(CK.bang_chung(g))), (10_000_000, 0, 1))
+        p.status = 'cancelled'
+        p.save(update_fields=['status'])
+        tt = CK.qr_in_tinh_trang(g)
+        self.assertFalse(tt['pending'] or tt['ds'][0]['checked'])
+        self.assertEqual((tt['da_nhan'], CK.bang_chung(g)), (0, []))
+
+    def test_khong_dung_lai_chung_tu_cu_cho_qr_cung_so_tien(self):
+        from apps.pos.models import MoneyFlowBankReceipt
+        g = self.gio()
+        self.assertEqual(self.goi('5.000.000').status_code, 200)
+        def nhan(pk, status):
+            return MoneyFlowBankReceipt.objects.create(flow=self.flow, notification_id=pk, bank_identity=str(pk),
+                amount=5_000_000, bank_account='666141168', status=status, evidence={'bank_name': 'ACB'})
+        nhan(1, 'applied')
+        self.assertEqual(self.goi('5.000.000').status_code, 200)
+        # Có thể cùng dấu thời gian nếu DB chỉ lưu đến giây. Phải kiểm tra mốc tiền lúc phát QR.
+        MoneyFlowBankReceipt.objects.filter(notification_id=1).update(
+            created_at=self.flow.payment_instructions.get(status='ready').created_at)
+        self.assertEqual([q['checked'] for q in CK.qr_in_tinh_trang(g)['ds']], [False, True])
+        p = nhan(2, 'pending')
+        tt = CK.qr_in_tinh_trang(g)
+        self.assertEqual([q['checked'] for q in tt['ds']], [False, True])
+        self.assertEqual((tt['da_nhan'], tt['con_lai'], len(CK.bang_chung(g))), (5_000_000, 5_000_000, 1))
+        p.status = 'applied'
+        p.save(update_fields=['status'])
+        self.assertEqual([q['checked'] for q in CK.qr_in_tinh_trang(g)['ds']], [True, True])
+
+    def test_nhieu_lan_ck_giu_dau_check_cu_va_khong_lan_qr_khac_phieu(self):
+        from apps.pos import money_flow_payment as MFP
+        from apps.pos.models import MoneyFlowBankReceipt, MoneyFlowPayment
+        g = self.gio()
+        self.assertEqual(self.goi('6.000.000').status_code, 200)
+        qr = MoneyFlowPayment.objects.get()
+        other = MoneyFlowPayment.objects.create(method='BANK', amount=6_000_000, bank_account=qr.bank_account,
+            status='success', transfer_content=qr.transfer_content, qr_payload=qr.qr_payload)
+        self.assertNotIn('data:image/png;base64,', CK.ban_in_qr_xem(self.req, other.pk).content.decode())
+        for pk, amount, status in [(1, 2_000_000, 'applied'), (2, 4_000_000, 'applied'), (3, 4_000_000, 'pending')]:
+            MoneyFlowBankReceipt.objects.create(flow=self.flow, notification_id=pk, bank_identity=str(pk),
+                amount=amount, bank_account=qr.bank_account, status=status, evidence={'bank_name': 'ACB'})
+        MFP.refresh_verified_instructions(self.flow)
+        tt = CK.qr_in_tinh_trang(g)
+        self.assertEqual([(q['pk'], q['checked']) for q in tt['ds']], [(qr.pk, True)])
+        self.assertEqual((tt['pending'], tt['da_nhan'], tt['con_lai']), (True, 6_000_000, 4_000_000))
 
     def test_khach_tra_am_khong_tao_qr_in(self):
         g = g_gio(0, 10_000_000)

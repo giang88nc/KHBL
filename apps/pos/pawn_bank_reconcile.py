@@ -72,7 +72,9 @@ def reconcile(flow_id, version=None):
         flow=MoneyFlow.objects.select_for_update().get(pk=flow_id)
         if flow.source_system!='KHCD' or flow.direction!='IN' or flow.is_void:
             raise ValueError('Phiếu không còn hiệu lực IN.')
-        instruction=MoneyFlowPayment.objects.select_for_update().filter(flow=flow,method='BANK',status__in=['ready','success']).first()
+        instructions=MoneyFlowPayment.objects.select_for_update().filter(flow=flow,method='BANK')
+        instruction=(instructions.filter(status='ready').order_by('-id').first()
+                     or instructions.filter(status='success').order_by('-id').first())
         if not instruction:raise ValueError('Chưa có QR đang hiệu lực.')
         if version is not None and instruction.updated_at.isoformat()!=version:
             raise ValueError('QR đã thay đổi.')
@@ -105,9 +107,15 @@ def reconcile(flow_id, version=None):
             verify=query('SELECT amount,cashPay,cardPay FROM khj_cd.cd_payments WHERE id=%s',[pay['id']])[0]
             if (verify['amount'],verify['cashPay'],verify['cardPay'])!=(total,cash,bank):
                 raise ValueError('Đọc lại tiền nguồn không khớp.')
-        flow.cash_amount,flow.bank_amount=cash,bank
+        if flow.cash_amount != cash or flow.bank_amount != bank:
+            from .money_flow import invalidate_tender
+            flow.cash_amount,flow.bank_amount=cash,bank
+            invalidate_tender(flow, 'Phân bổ TM/CK đã thay đổi.')
+        else:flow.cash_amount,flow.bank_amount=cash,bank
         flow.payment_status=MoneyFlow.CONFIRMED if bank==total else MoneyFlow.PARTIAL if bank else MoneyFlow.RECORDED
-        flow.save(update_fields=['cash_amount','bank_amount','payment_status','synced_at'])
-        success=bank>=instruction.received_before+instruction.amount and bank>0
-        if success:MoneyFlowPayment.objects.filter(pk=instruction.pk).update(status='success',active_key=None)
+        flow.save(update_fields=['cash_amount','bank_amount','payment_status','source_snapshot','cus_cash','cus_change','synced_at'])
+        from .money_flow_payment import refresh_verified_instructions
+        refresh_verified_instructions(flow)
+        instruction.refresh_from_db()
+        success=instruction.status=='success'
         return dict(status='success' if success else 'partial' if bank else 'waiting',received=str(bank),cash=str(cash),fully_bank_paid=bank==total)

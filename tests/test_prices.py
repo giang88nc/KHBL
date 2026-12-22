@@ -44,17 +44,34 @@ class ValidationTests(UnitTestCase):
                 prices.clean_amount(raw, 'Giá')
 
     def test_mssql_mapping_preserves_other_rates(self):
-        original = [self.rate('18K', 'G'), self.rate('D18K', 'D'), self.rate('VND', 'C')]
+        original = [self.rate('18K', 'G'), self.rate('D18K', 'D'), self.rate('VND', 'C'),
+                    self.rate('24K', 'G'), self.rate('D24K', 'D')]
         result = price_sync.build_rates(original, [{'gold_type': '610', 'buy': 8350000, 'sell': 8850000}])
         self.assertEqual(result[0]['BuyRate'], Decimal('8350'))
-        self.assertEqual(result[1]['SellRate'], Decimal('8850'))
-        self.assertEqual(result[2], original[2])
+        self.assertEqual(result[0]['SellRate'], Decimal('8850'))
+        self.assertEqual(result[1]['BuyRate'], Decimal('8350'))
+        self.assertEqual(result[1]['SellRate'], Decimal('8350'))
+        self.assertEqual(result[2:], original[2:])
         self.assertNotEqual(original[0]['BuyRate'], result[0]['BuyRate'])
+        self.assertEqual(original[1]['SellRate'], Decimal('1'))
         xml = price_sync.xml_rates(result)
         self.assertIn('<TB_GIAVANG>', xml)
         self.assertIn('<TB_GIADE>', xml)
         self.assertIn('<TB_NGOAITE>', xml)
         self.assertIn('<BuyRate>8350.000</BuyRate>', xml)
+
+    def test_kk_status_checks_gold_buy_and_old_gold_sell_without_local_history(self):
+        rates = [self.rate('18K', 'G'), self.rate('D18K', 'D')]
+        rates[0].update(SellRate=Decimal('8850'), BuyRate=Decimal('8350'))
+        rates[1].update(SellRate=Decimal('8850'), BuyRate=Decimal('8350'))
+        row = {'id': 1, 'gold_type': '610', 'gold_name': 'Vàng 610',
+               'buy': 8350000, 'sell': 8850000, 'unit': 'chỉ'}
+        with patch('apps.pos.prices.decorate', side_effect=lambda rows: rows), \
+             patch('apps.pos.price_sync.read_rates', return_value=rates):
+            preview = prices.kk_sync_preview([row])
+        self.assertEqual(preview['matched'], 0)
+        self.assertEqual(preview['changes'], [])
+        self.assertTrue(preview['issues'])
 
     def test_unit_conversion_requires_explicit_bk_vt_unit(self):
         with self.assertRaises(prices.PriceError):
@@ -139,8 +156,8 @@ class PriceSaveTests(TransactionTestCase):
     def test_insert_history_pin_order_and_no_duplicate_post(self):
         form = self.form()
         batch = prices.save_prices(form, self.user)
-        self.assertEqual(batch.status, 'saved')
-        self.assertEqual(batch.target, 'mysql')
+        self.assertEqual(batch.status, 'synced')
+        self.assertEqual(batch.target, 'kk')
         rows = prices.current_rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(int(rows[0]['buy']), 8400000)
@@ -153,15 +170,17 @@ class PriceSaveTests(TransactionTestCase):
         self.assertEqual(display.position, 2)
         self.assertEqual(prices.save_prices(form, self.user).pk, batch.pk)
         self.assertEqual(PriceBatch.objects.count(), 1)
-        self.sync.assert_not_called()
+        self.sync.assert_called_once()
 
-    def test_local_save_does_not_depend_on_mssql(self):
+    def test_kk_failure_preserves_mysql_and_records_failure(self):
         self.sync.side_effect = RuntimeError('offline')
         with patch('apps.pos.prices.PmvState.get', return_value='1'):
             batch = prices.save_prices(self.form(), self.user)
-        self.assertEqual(batch.status, 'saved')
+        self.assertEqual(batch.status, 'sync_failed')
+        self.assertEqual(batch.target, 'kk')
+        self.assertTrue(batch.error)
         self.assertEqual(int(prices.current_rows()[0]['buy']), 8400000)
-        self.sync.assert_not_called()
+        self.sync.assert_called_once()
         with connection.cursor() as c:
             c.execute('SELECT COUNT(*) FROM gold_prices')
             self.assertEqual(c.fetchone()[0], 2)
@@ -187,7 +206,7 @@ class PriceSaveTests(TransactionTestCase):
     def test_stale_form_and_stale_retry_are_rejected(self):
         stale_form = self.form()
         old = prices.save_prices(self.form(), self.user)
-        old.target, old.status = 'sandbox', 'sync_failed'
+        old.target, old.status = 'kk', 'sync_failed'
         old.save()
         with self.assertRaises(prices.PriceError):
             prices.save_prices(stale_form, self.user)
@@ -206,11 +225,11 @@ class PriceSaveTests(TransactionTestCase):
         self.assertFalse(PriceBatch.objects.exists())
         self.sync.assert_not_called()
 
-    def test_target_change_does_not_block_local_save(self):
+    def test_save_always_targets_kk_regardless_of_page_target(self):
         form = self.form()
         with patch('apps.pos.prices.gateway.dich_hien_tai', return_value='kk'):
-            self.assertEqual(prices.save_prices(form, self.user).target, 'mysql')
-        self.sync.assert_not_called()
+            self.assertEqual(prices.save_prices(form, self.user).target, 'kk')
+        self.assertEqual(self.sync.call_args.args[1], 'kk')
 
     def test_mysql_failure_rolls_back_old_price(self):
         with patch('apps.pos.prices.PriceBatch.objects.create', side_effect=RuntimeError('mysql failed')):
@@ -256,7 +275,11 @@ class PriceSaveTests(TransactionTestCase):
         self.assertEqual(int(current['980']['buy']), 13000000)
         self.assertEqual(int(current['610']['buy']), 8400000)
         self.assertNotEqual(current['610']['id'], 1)
-        self.sync.assert_not_called()
+        self.sync.assert_called_once()
+        payload, target, _ = self.sync.call_args.args
+        self.assertEqual(target, 'kk')
+        self.assertEqual([row['gold_type'] for row in payload], ['610'])
+        self.assertEqual(result.json()['sync_status'], 'synced')
 
     def test_display_only_save_does_not_create_price_history(self):
         form = self.form()
@@ -264,7 +287,8 @@ class PriceSaveTests(TransactionTestCase):
         prices.save_prices(form, self.user)
         self.assertEqual(prices.current_rows()[0]['id'], 1)
         self.assertTrue(PriceDisplay.objects.get(gold_type='610').pinned)
-        self.assertEqual(PriceBatch.objects.get().payload, [])
+        self.assertEqual([row['gold_type'] for row in PriceBatch.objects.get().payload], ['610'])
+        self.sync.assert_called_once()
 
     def test_replayed_ajax_does_not_issue_fresh_token_over_unsaved_inputs(self):
         form = self.form()
@@ -277,7 +301,64 @@ class PriceSaveTests(TransactionTestCase):
     def test_all_current_gold_types_can_be_edited_without_kk_mapping(self):
         with connection.cursor() as c:
             c.execute("UPDATE gold_prices SET gold_type='CUSTOM' WHERE id=1")
-        self.assertEqual(prices.save_prices(self.form(), self.user).status, 'saved')
+        self.assertEqual(prices.save_prices(self.form(), self.user).status, 'synced')
+        self.sync.assert_called_once()
+
+    def test_dashboard_reports_saved_history_without_writing_prices(self):
+        from apps.pos.price_dashboard import local_dashboard
+        prices.save_prices(self.form(), self.user)
+        self.sync.reset_mock()
+        dashboard = local_dashboard()
+        self.assertEqual(dashboard['focus'], '610')
+        self.assertEqual([p['sell'] for p in dashboard['series']['610']['points']], [8850000, 8900000])
+        self.assertTrue(dashboard['series']['610']['points'][0]['at'].endswith('+07:00'))
+        self.sync.assert_not_called()
+        with connection.cursor() as c:
+            c.execute('SELECT COUNT(*) FROM gold_prices')
+            self.assertEqual(c.fetchone()[0], 2)
+
+    def test_history_popup_is_paginated_ordered_and_read_only(self):
+        import json
+        from django.test import RequestFactory
+        from types import SimpleNamespace
+        from apps.pos import price_dashboard as D
+        with connection.cursor() as cursor:
+            for id_ in range(2,43):
+                cursor.execute('INSERT INTO gold_prices VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
+                               [id_,'610','Vàng 610',8000000+id_,8500000+id_,'2026-10-14 10:00:00','fixture',0])
+        factory=RequestFactory();user=SimpleNamespace(is_authenticated=True,is_superuser=True)
+        def get(page):
+            r=factory.get('/banle/bang-gia/history-data/',{'page':page});r.user=user
+            return D.history_data(r)
+        first=json.loads(get(1).content);second=json.loads(get(2).content)
+        self.assertEqual(len(first['rows']),30);self.assertEqual(len(second['rows']),12)
+        self.assertTrue(first['has_more']);self.assertFalse(second['has_more'])
+        self.assertEqual(first['rows'][0]['id'],1);self.assertEqual(first['rows'][1]['id'],42);self.assertEqual(second['rows'][-1]['id'],2)
+        self.assertEqual(first['rows'][0]['unit'],'chỉ');self.assertTrue(first['rows'][0]['current']);self.assertFalse(second['rows'][-1]['current'])
+        self.assertEqual(get('bad').status_code,400)
+        self.assertEqual(D.history_data(factory.post('/banle/bang-gia/history-data/')).status_code,405)
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT COUNT(*) FROM gold_prices');self.assertEqual(cursor.fetchone()[0],42)
+        self.sync.assert_not_called()
+
+    def test_current_history_compares_each_price_with_its_previous_version(self):
+        import json
+        from django.test import RequestFactory
+        from types import SimpleNamespace
+        from apps.pos import price_dashboard as D
+        with connection.cursor() as cursor:
+            cursor.execute('UPDATE gold_prices SET is_current=0 WHERE id=1')
+            cursor.execute("INSERT INTO gold_prices VALUES (2,'610','Vàng 610',8400000,8800000,'2026-10-14 12:00:00','fixture',1)")
+            cursor.execute("INSERT INTO gold_prices VALUES (3,'980','Vàng 980',13000000,13500000,'2026-10-14 13:00:00','fixture',1)")
+            cursor.execute("INSERT INTO gold_prices VALUES (4,'BK','Bạch kim',2000000,3000000,'2026-09-05 10:00:00','fixture',0)")
+            cursor.execute("INSERT INTO gold_prices VALUES (5,'BK','Bạch kim',2100000,3100000,'2026-10-14 14:00:00','fixture',1)")
+        request=RequestFactory().get('/banle/bang-gia/history-data/');request.user=SimpleNamespace(is_authenticated=True,is_superuser=True)
+        rows=json.loads(D.history_data(request).content)['rows']
+        current=next(r for r in rows if r['id']==2)
+        self.assertEqual(current['buy_delta'],50000);self.assertEqual(current['sell_delta'],-50000)
+        self.assertIsNone(next(r for r in rows if r['id']==3)['buy_delta'])
+        self.assertIsNone(next(r for r in rows if r['id']==5)['buy_delta']) # unknown legacy BK units
+        self.assertTrue(all(r['current'] for r in rows[:3]));self.assertFalse(rows[-1]['current'])
         self.sync.assert_not_called()
 
     def test_local_save_invalidates_price_caches(self):
@@ -287,6 +368,40 @@ class PriceSaveTests(TransactionTestCase):
         prices.save_prices(self.form(), self.user)
         for key in ('khbl:gia_mysql', 'khbl:xrate', 'khbl:loaide'):
             self.assertIsNone(cache.get(key))
+
+
+    def test_bulk_save_syncs_all_selected_types_without_report_calls(self):
+        with connection.cursor() as c:
+            c.execute("INSERT INTO gold_prices VALUES (2,'980','Vàng 980',13000000,14000000,'2026-09-05 13:53:57','fixture',1)")
+        rows = prices.decorate(prices.current_rows())
+        data = self.form()
+        data['edit_token'] = prices.edit_token(rows, self.user.pk, 'sandbox')
+        data.setlist('row_id', ['1', '2'])
+        data.update({'buy_2': '13.000.000', 'sell_2': '14.000.000', 'position_2': '3'})
+        with patch('apps.pos.prices._pmv_report_source_rows') as report:
+            batch = prices.save_prices(data, self.user)
+        self.assertEqual(batch.status, 'synced')
+        payload, target, _ = self.sync.call_args.args
+        self.assertEqual(target, 'kk')
+        self.assertEqual({r['gold_type'] for r in payload}, {'610', '980'})
+        report.assert_not_called()
+
+    def test_failed_single_sync_can_retry_with_other_types_present(self):
+        with connection.cursor() as c:
+            c.execute("INSERT INTO gold_prices VALUES (2,'980','Vàng 980',13000000,14000000,'2026-09-05 13:53:57','fixture',1)")
+        data = self.form()
+        data['save_row'] = '1'
+        data['position_1'] = '1'
+        self.sync.side_effect = RuntimeError('KK offline')
+        response = self.client.post('/banle/bang-gia/cap-nhat/', data, HTTP_ACCEPT='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['ok'])
+        self.assertEqual(response.json()['sync_status'], 'sync_failed')
+        batch = PriceBatch.objects.get()
+        self.assertIn(str(batch.pk), response.json()['retry_url'])
+        self.sync.side_effect = None
+        self.assertEqual(prices.retry_sync(batch.pk).status, 'synced')
+        self.assertEqual([r['gold_type'] for r in self.sync.call_args.args[0]], ['610'])
 
 
 class AuthoritativePriceTests(UnitTestCase):

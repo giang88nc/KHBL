@@ -43,6 +43,14 @@
       while(!fits()&&scale>.6){scale=Math.max(.6,Math.round((scale-.02)*100)/100);table.style.zoom=String(scale);}
       if(!fits())ok=false;if(scale<1)shrunk=true;
     }
+    // Mô tả dùng đúng font cấu hình; không zoom bù khi người dùng tăng cỡ chữ.
+    const description=paper.querySelector('.customer-order-description [data-fit-text]');if(description)description.style.zoom='1';
+    for(const block of paper.querySelectorAll('.customer-notice')){
+      const text=block.querySelector('[data-fit-text]');if(!text)continue;
+      text.style.zoom='1';let scale=1;
+      while((block.scrollHeight>block.clientHeight+1||block.scrollWidth>block.clientWidth+1)&&scale>.6){scale=Math.max(.6,Math.round((scale-.02)*100)/100);text.style.zoom=String(scale);}
+      if(scale<1)shrunk=true;
+    }
     const rect=paper.getBoundingClientRect();
     for(const el of paper.querySelectorAll('[data-dc-block]')){
       const r=el.getBoundingClientRect();

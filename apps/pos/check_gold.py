@@ -183,7 +183,9 @@ NGUONG_GON = 15 * 60                    # chờ quá 15 phút thì thẻ THU G�
 TRAN_THE = 150                          # số dòng money_flow mới nhất xét mỗi nhịp — 60 cũ sát trần khi nhịp 30 phút
                                         # (đo 24/09 giờ 20: 54 dòng/giờ), GĐ chốt 27/09/2026
 NOI_BAT = 2 * 60                        # "Thối …" vừa được xác nhận thì nhấp nháy cỡ lớn trong 2 phút (24/09/2026)
-TRAN_POPUP = 200                        # popup Phiếu bán / Phiếu thâu / Cầm đồ vẽ tối đa 200 dòng mới nhất (27/09/2026)
+TRANG_POPUP = 500                       # popup danh sách phiếu: 500 dòng/trang, tổng tính trên TẤT CẢ (GĐ chốt 23/12/2026,
+                                        # thay trần 200 dòng mới nhất của 27/09/2026)
+TT_COC = {'P': 'Đã thu', 'C': 'Đã dùng vào HĐ', 'R': 'Hàng sẵn sàng', 'W': 'Nháp', 'D': 'Đã hủy'}
 # Màu theo nhóm nghiệp vụ: tiền VÀO tiệm (bán hàng · chuộc đồ · cọc) vàng kim · tiền RA (thâu vàng · cầm đồ) đỏ
 NHOM_MAU = {'RETAIL': 'vao', 'REDEEM': 'vao', 'DEPOSIT': 'vao', 'GOLD_BUY': 'ra', 'PAWN': 'ra'}
 
@@ -798,6 +800,67 @@ def ds_chuyen_khoan(ngay):
     return rows, {'so': len(rows), 'vao': vao, 'ra': ra, 'rong': vao - ra}
 
 
+def _tt_phieu(r):
+    """Phiếu KK: 'huy' (IsDel hoặc Status D) · 'nhap' (Status W, lưu tạm) · '' = phiếu hợp lệ."""
+    if str(r.get('IsDel') or '0').strip() not in ('', '0') or str(r.get('Status') or '').strip().upper() == 'D':
+        return 'huy'
+    return 'nhap' if str(r.get('Status') or '').strip().upper() == 'W' else ''
+
+
+def _phieu_da_xoa(ngay, service, cot_tien, co_tren_kk):
+    """HĐ bán / phiếu thâu ĐÃ BỊ XÓA khỏi máy KK trong ngày (23/12/2026).
+
+    Máy KK XÓA HẲN dòng khi hủy hóa đơn hoặc bỏ phiếu lưu tạm (đo 23/12/2026: TRN_RT_BUYSELL / TRN_RT_BUYGOLD
+    toàn thời gian chỉ còn Status C, IsDel 0) — dấu vết duy nhất là bản is_void trong khj_bl.money_flow.
+    source_status lúc xóa: W = nháp bị bỏ ('nhap_xoa') · còn lại = đã chốt rồi hủy ('huy').
+    Bỏ qua mã còn trên KK (co_tren_kk) để không hiện trùng. Chỉ đọc MySQL, không hỏi KK."""
+    import json
+    with connection.cursor() as cur:
+        cur.execute("SELECT source_id, source_bill_code, source_status, expected_amount, cash_amount, bank_amount, "
+                    "customer_name, source_snapshot, created_at FROM money_flow "
+                    "WHERE business_date = %s AND service = %s AND is_void = %s ORDER BY id DESC",
+                    [ngay.isoformat(), service, True])
+        cot = [x[0] for x in cur.description]
+        ds = [dict(zip(cot, r)) for r in cur.fetchall()]
+    ra, thay = [], set(co_tren_kk)
+    for r in ds:
+        ma = str(r['source_bill_code'] or r['source_id'] or '').strip()
+        if not ma or ma in thay:
+            continue
+        thay.add(ma)
+        snap = r.get('source_snapshot') or {}
+        if isinstance(snap, (str, bytes)):
+            try:
+                snap = json.loads(snap or '{}')
+            except ValueError:
+                snap = {}
+        mob = (snap.get('mobile') or {}) if isinstance(snap, dict) else {}
+        luc = str(mob.get('happened_at') or '')[11:16] or str(_gio_vn(r['created_at']) or '')[11:16]
+        ra.append({'TrnID': r['source_id'], 'BillCode': ma, 'TrnTime': luc, 'CustName': r['customer_name'] or '',
+                   'EmpName': mob.get('employee_name') or '', cot_tien: M.dec(r['expected_amount']),
+                   'CashPay': M.dec(r['cash_amount']), 'CardPay': M.dec(r['bank_amount']),
+                   'Status': r['source_status'], 'IsDel': '1', 'xoa': True,
+                   'tt': 'nhap_xoa' if str(r['source_status'] or '').strip().upper() == 'W' else 'huy'})
+    return ra
+
+
+def _gop_phieu(rows_kk, ngay, service, cot_tien):
+    """Phiếu KK + phiếu đã xóa (money_flow), xếp giờ mới nhất trước; gắn r['tt'] cho mọi dòng."""
+    rows = [dict(r) for r in rows_kk]
+    for r in rows:
+        r['tt'] = _tt_phieu(r)
+    try:
+        rows += _phieu_da_xoa(ngay, service, cot_tien, {str(r.get('BillCode') or '').strip() for r in rows})
+    except Exception:
+        log.exception('CHECK GOLD: không đọc được phiếu đã xóa (money_flow) %s', service)
+    rows.sort(key=lambda r: (str(r.get('TrnTime') or '')[:8], str(r.get('BillCode') or '')), reverse=True)
+    return rows
+
+
+def _dem_tt(rows):
+    return {'nhap': sum(1 for r in rows if r['tt'] in ('nhap', 'nhap_xoa')), 'huy': sum(1 for r in rows if r['tt'] == 'huy')}
+
+
 def ds_phieu_thau(c, ngay):
     rows = c.query(
         "SELECT g.TrnID, g.BillCode, g.TrnTime, ISNULL(c.CustName,'') AS CustName, ISNULL(e.EmpName,'') AS EmpName, "
@@ -806,8 +869,10 @@ def ds_phieu_thau(c, ngay):
         "LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID=g.EmpID "
         "WHERE g.CreatedDate >= ? AND g.CreatedDate < ? ORDER BY g.BillCode DESC",
         (ngay.isoformat(), (ngay + dt.timedelta(days=1)).isoformat()))
-    return rows, {'so': len(rows), 'tong': sum((M.dec(r['TotalAmount']) for r in rows), M.D0),
-                  'ck': sum((M.dec(r['CardPay']) for r in rows), M.D0)}
+    rows = _gop_phieu(rows, ngay, 'GOLD_BUY', 'TotalAmount')
+    hop_le = [r for r in rows if not r['tt']]           # tổng tiền chỉ tính phiếu hợp lệ — nháp / hủy chỉ để XEM
+    return rows, {'so': len(rows), 'tong': sum((M.dec(r['TotalAmount']) for r in hop_le), M.D0),
+                  'ck': sum((M.dec(r['CardPay']) for r in hop_le), M.D0), **_dem_tt(rows)}
 
 
 def ds_phieu_ban(c, ngay):
@@ -818,9 +883,31 @@ def ds_phieu_ban(c, ngay):
         "LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID=b.EmpID "
         "WHERE b.CreatedDate >= ? AND b.CreatedDate < ? ORDER BY b.BillCode DESC",
         (ngay.isoformat(), (ngay + dt.timedelta(days=1)).isoformat()))
-    return rows, {'so': len(rows), 'tong': sum((M.dec(r['PayAmount']) for r in rows), M.D0),
-                  'tien_mat': sum((M.dec(r['CashPay']) for r in rows), M.D0),
-                  'ck': sum((M.dec(r['CardPay']) for r in rows), M.D0)}
+    rows = _gop_phieu(rows, ngay, 'RETAIL', 'PayAmount')
+    hop_le = [r for r in rows if not r['tt']]
+    return rows, {'so': len(rows), 'tong': sum((M.dec(r['PayAmount']) for r in hop_le), M.D0),
+                  'tien_mat': sum((M.dec(r['CashPay']) for r in hop_le), M.D0),
+                  'ck': sum((M.dec(r['CardPay']) for r in hop_le), M.D0), **_dem_tt(rows)}
+
+
+def ds_phieu_coc(c, ngay):
+    """Phiếu ĐẶT CỌC trong ngày (TRN_DATCOC, chỉ đọc) — KK GIỮ cả phiếu nháp W và hủy D nên hiện đủ.
+    Tổng cọc / TM / CK chỉ tính phiếu đã thu (P · C · R)."""
+    rows = [dict(r) for r in c.query(
+        "SELECT d.TrnID, d.TrnTime, ISNULL(c.CustName,'') AS CustName, ISNULL(e.EmpName,'') AS EmpName, "
+        "ISNULL(d.TienCoc,0) AS TienCoc, ISNULL(d.CashPay,0) AS CashPay, ISNULL(d.CardPay,0) AS CardPay, d.Status "
+        "FROM TRN_DATCOC d WITH (NOLOCK) LEFT JOIN I_CUSTOMER c WITH (NOLOCK) ON c.CustID=d.CustID "
+        "LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID=d.EmpID "
+        "WHERE d.TrnDate >= ? AND d.TrnDate < ? ORDER BY d.TrnTime DESC, d.TrnID DESC",
+        (ngay.isoformat(), (ngay + dt.timedelta(days=1)).isoformat()))]
+    for r in rows:
+        s = str(r.get('Status') or '').strip().upper()
+        r['tt'] = 'huy' if s == 'D' else 'nhap' if s == 'W' else ''
+        r['nhan'] = TT_COC.get(s, s or '—')
+    hop_le = [r for r in rows if not r['tt']]
+    return rows, {'so': len(rows), 'tong': sum((M.dec(r['TienCoc']) for r in hop_le), M.D0),
+                  'tien_mat': sum((M.dec(r['CashPay']) for r in hop_le), M.D0),
+                  'ck': sum((M.dec(r['CardPay']) for r in hop_le), M.D0), **_dem_tt(rows)}
 
 
 CD_NGHIEP_VU = {0: 'Hủy phiên', 1: 'Cầm mới', 2: 'Cầm thêm', 3: 'Trả bớt', 4: 'Gia hạn',
@@ -1352,7 +1439,7 @@ def manifest(request):
 @login_not_required
 @require_GET
 def popup(request, kieu):
-    """Danh sách nhanh trong ngày: chuyển khoản · phiếu thâu · phiếu bán · cầm đồ (KHCD) ·
+    """Danh sách nhanh trong ngày: chuyển khoản · phiếu thâu · phiếu bán · phiếu cọc · cầm đồ (KHCD) ·
     vàng bán theo loại · vàng thâu + đổi theo loại."""
     from . import services as S
     ngay = _ngay(request)
@@ -1365,6 +1452,8 @@ def popup(request, kieu):
             rows, tong = ds_phieu_ban(S.client('check_gold'), ngay)
         elif kieu == 'cam':
             rows, tong = ds_cam_do(ngay)                    # KHCD, không hỏi máy KK
+        elif kieu == 'coc':
+            rows, tong = ds_phieu_coc(S.client('check_gold'), ngay)
         elif kieu == 'vang_ban':
             rows, tong = ds_vang_ban(S.client('check_gold'), ngay)
         elif kieu == 'vang_thau':
@@ -1374,11 +1463,18 @@ def popup(request, kieu):
     except Exception as exc:
         log.exception('CHECK GOLD: popup %s lỗi', kieu)
         return _ve(request, 'pos/_check_gold_popup.html', {'kieu': kieu, 'ngay': ngay, 'loi': LOI_DOC})
-    # Ngày đông (300+ phiếu) thì chỉ VẼ 200 dòng mới nhất cho nhẹ — tổng tiền vẫn tính trên TẤT CẢ
-    if kieu in ('ban', 'thau', 'cam') and len(rows) > TRAN_POPUP:
-        tong['tat_ca'] = len(rows)
-        rows = rows[:TRAN_POPUP]
     ctx = {'kieu': kieu, 'ngay': ngay, 'rows': rows, 'tong': tong}
+    # Danh sách phiếu: hiện HẾT, ngày đông thì chia trang 500 dòng — tổng tiền vẫn tính trên TẤT CẢ (23/12/2026)
+    if kieu in ('ck', 'ban', 'thau', 'coc', 'cam'):
+        so_trang = max(1, -(-len(rows) // TRANG_POPUP))
+        try:
+            trang = min(max(1, int(request.GET.get('trang') or 1)), so_trang)
+        except ValueError:
+            trang = 1
+        dau = (trang - 1) * TRANG_POPUP
+        ctx.update(rows=rows[dau:dau + TRANG_POPUP], trang=trang, so_trang=so_trang,
+                   tu=dau + 1, den=min(dau + TRANG_POPUP, len(rows)),
+                   trang_truoc=trang - 1, trang_sau=trang + 1 if trang < so_trang else 0)
     if kieu == 'vang_thau':
         ctx['tuoi_dong'] = [('Tổng thâu', tong['nhom_thau']), ('Tổng đổi', tong['nhom_doi']), ('TỔNG', tong['nhom'])]
     return _ve(request, 'pos/_check_gold_popup.html', ctx)

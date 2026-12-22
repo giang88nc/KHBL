@@ -1,0 +1,16 @@
+<div class="dc-sample-row dc-finished-row{% if product.error %} is-error{% endif %}" data-receipt="{{ pk }}" data-gold="{{ product.GoldCode }}" data-weight="{{ product.GoldWeight }}" data-task="{{ product.TaskPrice }}">
+  <label for="dc-finished-{{ product.uid }}">↳ Thành phẩm</label>
+  <input type="hidden" name="finish-{{ idx }}-id" value="{{ product.uid }}">
+  <input id="dc-finished-{{ product.uid }}" name="finish-{{ idx }}-code" data-finish-code value="{{ product.ProductCode }}" autocomplete="off" required maxlength="80" placeholder="Quét / nhập mã SP" aria-label="Mã thành phẩm">
+  <div class="dc-sample-result" role="status" aria-live="polite">
+    <span data-sample-message>{{ product.error }}</span>
+    <span data-sample-info {% if not product.GoldCode %}hidden{% endif %}>
+      <strong title="{{ product.ProductDesc }}">{{ product.ProductDesc }}</strong>
+      <span>Vàng <b data-finish-gold></b></span><span>TL <b data-finish-weight></b></span>
+      <span>Công <b data-finish-task></b></span>
+    </span>
+  </div>
+  <output aria-label="Tạm tính thành phẩm"></output>
+  <div id="finished-images-{{ product.uid }}" hx-preserve>{% include 'pos/_dat_coc_photo_group.html' with label='Ảnh thành phẩm' group='sample' slots=product.photos %}</div>
+  <button type="button" class="dc-finished-clear" title="Gỡ thành phẩm" aria-label="Gỡ thành phẩm">×</button>
+</div>

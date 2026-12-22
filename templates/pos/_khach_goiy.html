@@ -2,11 +2,14 @@
 luôn mục đầu = chọn khách; không có → báo để bấm ＋ THÊM. Script chạy được vì htmx swap innerHTML #khach-goiy.{% endcomment %}
 {% if qr_cccd %}
 <script>(function () {
-  var o = document.getElementById("o-khach"); if (o) o.value = "{{ qr_cccd }}";
+  var o = document.getElementById("o-khach"), box = document.getElementById("khach-goiy");
+  if (!o || !box || !box.contains(document.currentScript)) return;
+  var script = document.currentScript;
+  o.value = "{{ qr_cccd }}";
   {% if auto %}/* ⚠ không b.click(): script chạy lúc htmx CHƯA gắn hx-post cho nút mới swap → click rơi. Gọi thẳng ban_dat. */
   setTimeout(function () {
-    if (!window.htmx) return;
-    htmx.ajax("POST", "{% url 'pos:ban_dat' %}", { values: { cust_id: "{{ ds.0.CustID }}", document_phone: "{{ ds.0.selected_phone|escapejs }}" }, swap: "none",
+    if (!window.htmx || !o.isConnected || o.disabled || !script.isConnected || o.value !== "{{ qr_cccd }}") return;
+    htmx.ajax("POST", "{% url 'pos:ban_dat' %}", { values: { cust_id: "{{ ds.0.CustID|escapejs }}", document_phone: "{{ ds.0.selected_phone|escapejs }}" }, swap: "none",
       headers: { "X-CSRFToken": (window.KHBL_CSRF || "") } });
   }, 0);{% endif %}
 })();</script>

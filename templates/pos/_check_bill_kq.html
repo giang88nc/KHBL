@@ -1,0 +1,1 @@
+{% if tin %}<div class="cb-tin cb-tin--ok{% if kq_kieu == 'chu_y' %} cb-tin--chu-y{% endif %}" role="status" data-cb-kq="{{ kq_kieu|default:'ok' }}">{{ tin }}</div>{% endif %}{% if loi_quet %}<div class="cb-tin cb-tin--loi{% if kq_kieu == 'chu_y' %} cb-tin--chu-y{% endif %}" role="alert" data-cb-kq="{{ kq_kieu|default:'loi' }}">✕ {{ loi_quet }}</div>{% endif %}

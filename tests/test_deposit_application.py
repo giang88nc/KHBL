@@ -52,18 +52,19 @@ class DepositApplicationTests(TestCase):
             with self.assertRaisesMessage(ValueError,'trùng'): A.check(self.c,['D1','D1'],'C1',amount=2000)
         self.c.call.assert_not_called()
 
-    def test_only_ready_or_closed_order_can_be_applied(self):
+    def test_only_ready_order_can_be_applied(self):
+        self.c.query.return_value=[{'TrnID':'D1','ProductDesc':'{"Khách đặt":"Nhẫn"}'}]
         with patch.object(F,'financial',return_value=self.f):
-            with self.assertRaisesMessage(ValueError,'Hàng sẵn sàng'): A.check(self.c,['D1'],'C1')
+            with self.assertRaisesMessage(ValueError,'Sẵn sàng'): A.check(self.c,['D1'],'C1')
             state=DepositOrderState.objects.create(target='sandbox',trn_id='D1')
-            for progress in ('new','ordering','crafting','shipping','partial','cancelled','applied'):
+            for progress in ('new','ordering','crafting','shipping','partial','cancelled','applied','delivered'):
                 state.fulfilment=progress;state.save()
                 with self.subTest(progress=progress),self.assertRaises(ValueError): A.check(self.c,['D1'],'C1')
-            for progress in ('ready','delivered'):
+            for progress in ('ready',):
                 state.fulfilment=progress;state.save()
                 self.assertEqual(A.check(self.c,['D1'],'C1'),[self.f])
             state.fulfilment='crafting';state.save()
-            with self.assertRaisesMessage(ValueError,'Hàng sẵn sàng'):
+            with self.assertRaisesMessage(ValueError,'Sẵn sàng'):
                 A.check(self.c,['D1'],'C1','INV',invoice_status='W')
         self.c.call.assert_not_called()
 
@@ -75,6 +76,56 @@ class DepositApplicationTests(TestCase):
             with self.assertRaisesMessage(ValueError,'khác'): A.check(self.c,['D1'],'C1','OTHER',invoice_status='C')
         state.refresh_from_db();self.assertEqual(state.fulfilment,'cancelled')
         self.c.call.assert_not_called()
+
+    def test_inventory_check_uses_same_signature_as_editor_and_rereads_kk(self):
+        from apps.pos import deposit_operations as O, deposit_orders
+        detail={'TrnID':'D1','ProductDesc':'{"SP1":"Nhẫn"}','GoldCode':'610','Size':'12','SL':1,'Notes':None}
+        saved=deposit_orders.item_info({**detail,'TrnDTID':1,'GoldWeight':Decimal('0.8')})
+        ordered={**detail,'ProductDesc':'{"Khách đặt":"Nhẫn riêng"}'}
+        DepositOrderState.objects.create(target='sandbox',trn_id='D1',fulfilment='ready',
+            item_signature=O.signature([saved,deposit_orders.item_info(ordered)]))
+        with patch.object(F,'financial',return_value=self.f):
+            self.c.query.side_effect=[[detail,ordered],[{'ProductCode':'SP1','Status':'I'}]]
+            self.assertEqual(A.check(self.c,['D1'],'C1'),[self.f])
+            self.assertEqual(self.c.query.call_args.args[1],('sp1',))
+            for status in ('S','O',None):
+                self.c.query.side_effect=[[detail,ordered],[{'ProductCode':'SP1','Status':status}] if status else []]
+                with self.assertRaisesMessage(ValueError,'SP1'):
+                    A.check(self.c,['D1'],'C1')
+            self.c.query.side_effect=[[{**detail,'Size':'13'},ordered]]
+            with self.assertRaisesMessage(ValueError,'Chi tiết món đã đổi'):
+                A.check(self.c,['D1'],'C1')
+        self.c.call.assert_not_called()
+
+    def test_no_products_only_accepted_for_legacy_cash_only_deposit(self):
+        from apps.pos.deposit_models import DepositEvent
+        self.c.query.return_value=[]
+        DepositOrderState.objects.create(target='sandbox',trn_id='D1',fulfilment='ready')
+        with patch.object(F,'financial',return_value=self.f):
+            self.assertEqual(A.check(self.c,['D1'],'C1'),[self.f])
+            DepositEvent.objects.create(target='sandbox',trn_id='D1',action='create',token='new')
+            with self.assertRaisesMessage(ValueError,'Thiếu chi tiết món'):
+                A.check(self.c,['D1'],'C1')
+
+    def test_history_marker_without_link_does_not_allow_reuse(self):
+        DepositOrderState.objects.create(target='sandbox',trn_id='D1',fulfilment='ready',
+            payment_plan={'application_status':'applied'})
+        with patch.object(F,'financial',return_value=self.f):
+            with self.assertRaisesMessage(ValueError,'không áp dụng lại'):
+                A.check(self.c,['D1'],'C1')
+        self.c.call.assert_not_called()
+
+    def test_bank_declaration_above_confirmed_card_pay_blocks_link(self):
+        DepositOrderState.objects.create(target='sandbox',trn_id='D1',fulfilment='ready',
+            payment_plan={'declared_bank':'500','bank_status':'partial','money_flow_in_v2':True})
+        with patch.object(F,'financial',return_value={**self.f,'cash':700,'bank':300,'direct_valid':True}):
+            with self.assertRaisesMessage(ValueError,'chưa đối soát đủ'):
+                A.check(self.c,['D1'],'C1')
+        self.c.call.assert_not_called()
+
+    def test_completed_invoice_with_no_link_is_not_evidence(self):
+        f={**self.f,'h':{**self.f['h'],'Status':'C'}}
+        self.assertIn('Chưa xác minh liên kết',A.reason(f,'C1','INV','C'))
 
     def test_closed_order_stops_reserving_stock_but_ready_order_still_reserves(self):
         self.c.query.return_value=[{'TrnID':'D1','CustID':'C1','CustName':'Khách','TrnDate':None,'TienCoc':1000,
@@ -130,7 +181,7 @@ class DepositApplicationTests(TestCase):
     def test_reconcile_deleted_draft_only_corrects_web_journal(self):
         op=Operation.objects.create(target='sandbox',trn_id='D1',invoice_id='INV',kind='apply',
             status='done',amount=1000,token='old')
-        self.c.query.return_value=[]
+        self.c.query.side_effect=[[],[],[{'TrnID':'INV'}],[]]
         with patch.object(F,'financial',return_value={**self.f,'applied':False}):
             A.reconcile(self.c,op)
         op.refresh_from_db();self.assertEqual(op.status,'cancelled');self.c.call.assert_not_called()
@@ -156,7 +207,7 @@ class DepositApplicationTests(TestCase):
 
     def test_select_rechecks_money_even_when_cached_list_allows_it(self):
         from apps.pos import views as V
-        request=RequestFactory().post('/banle/ban-hang/coc/',{'id':'D1'})
+        request=RequestFactory().post('/banle/ban-hang/coc/',{'id':'D1'}); request.session=__import__('django.contrib.sessions.backends.db',fromlist=['SessionStore']).SessionStore(session_key='test-deposit')
         g={'cust':{'id':'C1'},'coc_ids':[],'ban':[]}
         with patch.object(V,'_dang_khoa',return_value=False),patch.object(V.cart,'get',return_value=g),patch.object(V,'_coc_ctx',return_value={'coc_ds':[{'id':'D1'}]}),patch.object(V.S,'client',return_value=self.c),patch.object(BC,'kiem_san_pham',return_value=''),patch.object(BC,'kiem_truoc_khi_gan',return_value=(None,'Chưa xác nhận thu cọc.')),patch.object(V.cart,'save') as save,patch.object(V,'_loi',side_effect=lambda req,msg,extra=None:HttpResponse(msg)):
             response=V.ban_coc(request)

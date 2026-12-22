@@ -1,0 +1,8 @@
+{% load pos_extras %}{# 1 thẻ nhóm đã kiểm — chỉ vẽ g.dong_hien (20 tờ mới nhất, hoặc tất cả khi đã bấm Xem tất cả) #}
+<div class="cb-the cb-the--{{ g.css }}" id="cb-nhom-{{ g.css }}" data-cb-nhom="{{ g.css }}" data-cb-tat-ca="{{ g.tat_ca|yesno:'1,0' }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+    {% include 'pos/_check_bill_nhom_dau.html' with oob=False %}
+    {% if g.so %}<div class="cb-cuon"><table class="cb-bang">
+      <thead><tr><th>MÃ HĐ</th><th>NV · KHÁCH</th><th class="cb-so">TỔNG</th>{% if g.ma != 'TM' and g.ma != 'DB' %}<th class="cb-so">CK / NHẬN</th>{% endif %}<th>KIỂM</th><th></th></tr></thead>
+      <tbody id="cb-nhom-{{ g.css }}-rows">{% for x in g.dong_hien %}{% include 'pos/_check_bill_nhom_dong.html' %}{% endfor %}</tbody>
+    </table></div>{% else %}<p class="cb-trong">Chưa có tờ nào.</p>{% endif %}
+  </div>

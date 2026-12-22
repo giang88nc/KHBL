@@ -3,11 +3,35 @@ import io
 import json
 from unittest.mock import patch, MagicMock
 from django.contrib.auth import get_user_model
-from django.test import TestCase, RequestFactory
+from django.test import TestCase, SimpleTestCase, RequestFactory
 from django.urls import get_script_prefix
 from PIL import Image
 from apps.pos import customer_popup as U, customer_bridge as B, anh_cccd as AC
 from apps.pos.customer_bridge_models import CustomerBridgeReceipt
+
+
+class CustomerPopupQRImageTests(SimpleTestCase):
+    def test_image_decode_is_available_through_bridge_without_customer_writes(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        req = RequestFactory().post('/banle/khach-hang/qr/doc-anh/',
+            {'image': SimpleUploadedFile('card.jpg', b'synthetic-image', content_type='image/jpeg')})
+        payload = {'path': req.path, 'method': 'POST', 'content_type': req.META['CONTENT_TYPE'],
+                   'body': base64.b64encode(req.body).decode()}
+        client = MagicMock()
+        prefix = get_script_prefix()
+        with patch.object(U.C, 'duoc_xem', return_value=True), patch.object(U.C, 'duoc_sua', return_value=True), \
+                patch('apps.pos.views.QR.doc_anh', return_value='synthetic-qr') as decoder:
+            result = U.dispatch(payload, MagicMock(), client)
+        self.assertEqual(result['status'], 200)
+        self.assertEqual(json.loads(base64.b64decode(result['body'])), {'raw': 'synthetic-qr'})
+        decoder.assert_called_once_with(b'synthetic-image')
+        client.query.assert_not_called()
+        self.assertEqual(get_script_prefix(), prefix)
+
+    def test_image_decode_still_requires_customer_edit_permission(self):
+        with patch.object(U.C, 'duoc_xem', return_value=True), patch.object(U.C, 'duoc_sua', return_value=False):
+            with self.assertRaises(PermissionError):
+                U.dispatch({'path': '/banle/khach-hang/qr/doc-anh/', 'method': 'POST'}, MagicMock(), MagicMock())
 
 
 class CustomerPopupTests(TestCase):

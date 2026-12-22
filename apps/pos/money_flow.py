@@ -6,7 +6,7 @@ idempotent; chạy lại chỉ cập nhật dòng cùng khóa nguồn.
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
 from .models import GoldBill, MoneyFlow, ThauNhom, ThauPaymentLink
@@ -51,6 +51,38 @@ def payment_state(source_status, is_void, bank, bank_matched=Decimal(0), explici
     return MoneyFlow.RECORDED
 
 
+def invalidate_tender(flow, reason):
+    """Caller saves under the flow lock; retain no stale cash confirmation."""
+    flow.cus_cash = flow.cus_change = Decimal(0)
+    flow.source_snapshot = {**(flow.source_snapshot or {}), 'tender': {
+        'change': None, 'exact': False, 'requires_confirmation': True,
+        'reason': reason, 'at': timezone.now().isoformat(),
+        'expected_amount': str(flow.expected_amount), 'cash_amount': str(flow.cash_amount),
+    }}
+
+
+def _chuan(value):
+    """Đưa giá trị về dạng so sánh được: Decimal theo số, ngày/giờ theo chuỗi ISO, JSON theo nội dung."""
+    import datetime
+    import json
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    if isinstance(value, (Decimal, int, float)) and not isinstance(value, bool):
+        return dec(value)
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    return "" if value is None else value
+
+
+def _khong_doi(existing, defaults):
+    """True khi mọi cột sắp ghi đã bằng đúng giá trị đang có (bỏ qua ghi)."""
+    for field, value in defaults.items():
+        if _chuan(getattr(existing, field, None)) != _chuan(value):
+            return False
+    return True
+
+
+@transaction.atomic
 def _upsert(*, service, source_type, source_id, direction, amount, cash, bank,
             business_date, source_status, is_void=False, bill_code="", trn_ids=None,
             group_id="", customer_id="", customer_name="", snapshot=None,
@@ -74,11 +106,14 @@ def _upsert(*, service, source_type, source_id, direction, amount, cash, bank,
             flow__source_type=source_type,flow__source_id=str(source_id),status='applied').aggregate(n=Sum('amount'))['n']
         if verified is not None:
             if verified<=amount:
+                complete=(verified==amount or (source_type=='gold_bill_deposit' and
+                          payment_status==MoneyFlow.CONFIRMED and verified==bank))
                 defaults.update(bank_amount=verified,cash_amount=amount-verified,
-                    payment_status=MoneyFlow.VOID if is_void else MoneyFlow.CONFIRMED if verified==amount else MoneyFlow.PARTIAL)
+                    payment_status=MoneyFlow.VOID if is_void else MoneyFlow.REVIEW if payment_status==MoneyFlow.REVIEW else
+                                   MoneyFlow.CONFIRMED if complete else MoneyFlow.PARTIAL)
             else:defaults['payment_status']=MoneyFlow.REVIEW
     # Metadata is populated by the source projector, not the legacy bill cache.
-    existing = MoneyFlow.objects.filter(source_system=source_system,service=service,
+    existing = MoneyFlow.objects.select_for_update().filter(source_system=source_system,service=service,
         source_type=source_type,source_id=str(source_id),flow_role='settlement').first()
     if existing:
         for key in ('mobile','tender'):
@@ -86,13 +121,33 @@ def _upsert(*, service, source_type, source_id, direction, amount, cash, bank,
                 defaults['source_snapshot'][key] = existing.source_snapshot[key]
     if existing and 'mobile' in (existing.source_snapshot or {}):
         defaults['customer_id'], defaults['customer_name'] = existing.customer_id, existing.customer_name
+    if existing and direction == MoneyFlow.IN and (
+            existing.expected_amount != amount or existing.cash_amount != defaults['cash_amount']
+            or existing.bank_amount != defaults['bank_amount']):
+        existing.expected_amount, existing.cash_amount = amount, defaults['cash_amount']
+        existing.source_snapshot = defaults['source_snapshot']
+        invalidate_tender(existing, 'Tổng tiền hoặc phân bổ TM/CK đã thay đổi.')
+        defaults.update(source_snapshot=existing.source_snapshot, cus_cash=0, cus_change=0)
+    # Nhánh trên đã gán số tiền mới vào đối tượng trong bộ nhớ để tạo thông báo xác nhận lại.
+    # Phải ghi thay đổi đó, kể cả khi chỉ tổng tiền và tiền mặt thay đổi sau lần quét tiếp theo.
+    # 01/11/2026: KHÔNG GHI khi không có gì đổi. update_or_create luôn save() dòng cũ (synced_at auto_now) →
+    # 3 job (20s · 5' · cọc 1') ghi lại hàng loạt phiếu y nguyên mỗi lượt ⇒ binlog MySQL ~10 GB/ngày, ổ D đầy 31/10.
+    elif existing and _khong_doi(existing, defaults):
+        return existing, False
     return MoneyFlow.objects.update_or_create(
         source_system=source_system, service=service, source_type=source_type,
         source_id=str(source_id), flow_role="settlement", defaults=defaults)
 
 
-def sync_gold_bills(d1=None, d2=None, trn_ids=None):
-    qs = GoldBill.all_objects.all().order_by("id")
+def sync_gold_bills(d1=None, d2=None, trn_ids=None, *, target=None):
+    # Chỉ lấy các cột để chiếu dòng tiền, không nạp ảnh, chi tiết món và ghi chú của phiếu.
+    qs = GoldBill.all_objects.only(
+        "target", "bill_kind", "trn_id", "trn_date", "bill_code", "status", "is_del", "cust_id", "cust_name",
+        "tong", "tien_mat", "tien_ck", "tien_the", "nguon", "pay_method", "payment_plan", "fulfilment",
+    ).order_by("id")
+    if target is not None:
+        # Sau khi ghi, dùng đúng khóa (target, trn_id) của phiếu vừa lưu.
+        qs = qs.filter(target=target)
     if d1:
         qs = qs.filter(trn_date__gte=d1)
     if d2:
@@ -114,13 +169,16 @@ def sync_gold_bills(d1=None, d2=None, trn_ids=None):
                 continue
             explicit = {"matched": MoneyFlow.CONFIRMED, "partial": MoneyFlow.PARTIAL,
                         "review": MoneyFlow.REVIEW}.get(plan.get("bank_status"), "")
+            if dec(plan.get('declared_bank'))>bank and plan.get('bank_status')!='review':
+                explicit=MoneyFlow.PARTIAL if bank else MoneyFlow.WAITING
             _upsert(service="DEPOSIT", source_type="gold_bill_deposit", source_id=bill.trn_id,
                     direction=MoneyFlow.IN, amount=amount, cash=cash, bank=bank,
                     business_date=bill.trn_date, source_status=bill.status, is_void=bill.is_del or bill.fulfilment=='cancelled' or bill.status=='D',
                     bill_code=bill.bill_code, trn_ids=[bill.trn_id], customer_id=bill.cust_id,
                     customer_name=bill.cust_name, payment_status=payment_state(
                         bill.status, bill.is_del, abs(bank), explicit=explicit),
-                    snapshot={"bill_kind": bill.bill_kind, "bank_status": plan.get("bank_status", "")})
+                    snapshot={"bill_kind": bill.bill_kind, "bank_status": plan.get("bank_status", ""),
+                              **({'declared_bank':plan['declared_bank']} if 'declared_bank' in plan else {})})
         elif bill.trn_id.startswith("TBG"):
             if grouped is None:
                 grouped = set(t for ids in ThauNhom.objects.values_list("trn_ids", flat=True) for t in (ids or []))
@@ -132,6 +190,10 @@ def sync_gold_bills(d1=None, d2=None, trn_ids=None):
                     bill_code=bill.bill_code, trn_ids=[bill.trn_id], customer_id=bill.cust_id,
                     customer_name=bill.cust_name, snapshot={"nguon": bill.nguon})
         else:
+            # money_flow không có cột đích: hóa đơn bán thử không được ghi đè dòng tiền thật
+            # trùng TrnID, kể cả ở job theo ngày. Giữ phạm vi cũ của phiếu cọc và thâu TBG.
+            if bill.target != "kk":
+                continue
             if dec(bill.tong) == 0 and bill.is_del:
                 MoneyFlow.objects.filter(source_system="KHBL", service="RETAIL",
                     source_type="gold_bill_retail", source_id=bill.trn_id).update(is_void=True,payment_status=MoneyFlow.VOID)
@@ -336,12 +398,12 @@ def sync(d1=None, d2=None, kk=False):
         return _sync(d1, d2, kk)
 
 
-def project_now(trn_id):
+def project_now(trn_id, *, target=None):
     """Chiếu NGAY 1 hóa đơn KHBL (bán / cọc) vào money_flow sau khi gold_bill vừa ghi — chỉ MySQL.
     Lỗi không được làm hỏng thao tác bán hàng: job 20 giây là lưới an toàn."""
     import logging
     try:
-        sync_gold_bills(trn_ids=[trn_id])
+        sync_gold_bills(trn_ids=[trn_id], target=target)
         from .mobile_projection import refresh
         refresh(trn_ids=[trn_id])
     except Exception:

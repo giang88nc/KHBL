@@ -1,0 +1,20 @@
+<div class="dc-sample-row{% if sample.error %} is-error{% endif %}" data-receipt="{{ pk|default:'' }}" data-held="{% if sample.held_saved %}1{% endif %}">
+  <label for="dc-sample-{{ sample.uid }}">↳ Mẫu</label>
+  <input type="hidden" name="{{ prefix }}-SampleId" value="{{ sample.uid }}">
+  <input id="dc-sample-{{ sample.uid }}" name="{{ prefix }}-SampleCode" value="{{ sample.code }}" autocomplete="off" maxlength="80" placeholder="Quét / nhập mã SP" aria-label="Mã hàng mẫu" {% if sample.held_saved %}readonly{% endif %}>
+  <div class="dc-sample-result" role="status" aria-live="polite">
+    <span data-sample-message>{{ sample.error }}</span>
+    <span data-sample-info {% if not sample.name %}hidden{% endif %}>
+      <strong data-sample-name title="{{ sample.name }}">{{ sample.name }}</strong>
+      <span>Loại vàng <b data-sample-gold>{{ sample.gold }}</b></span>
+      <span>TL vàng <b data-sample-weight>{{ sample.weight }} {{ sample.unit }}</b></span>
+    </span>
+  </div>
+  <select class="dc-sample-state" name="{{ prefix }}-SampleStatus" aria-label="Trạng thái hàng mẫu">
+    {% if not sample.held_saved %}<option value="reference">Tham khảo</option>{% endif %}
+    <option value="held" {% if sample.status == 'held' %}selected{% endif %}>Giữ mẫu</option>
+    <option value="returned" {% if sample.status == 'returned' %}selected{% endif %}>Đã trả</option>
+  </select>
+  <div id="sample-images-{{ sample.uid }}" hx-preserve>{% include 'pos/_dat_coc_photo_group.html' with label='Ảnh mẫu' group='sample' slots=sample.photos %}</div>
+  <button type="button" class="dc-sample-clear" title="Gỡ hàng mẫu" aria-label="Gỡ hàng mẫu">×</button>
+</div>

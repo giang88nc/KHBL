@@ -1,0 +1,10 @@
+{% load pos_extras %}<tr data-cb-pk="{{ x.pk|stringformat:'d' }}"{% if x.da_huy %} class="cb-dong--huy"{% endif %}>
+        <td class="cb-ma">{{ x.bill_code }}{% if x.la_coc %}<small>Cọc</small>{% endif %}<small>{{ x.lap_luc|date:"H:i" }}</small></td>
+        <td class="cb-ten" title="{{ x.nhan_vien }} · {{ x.khach|default:'Khách lẻ' }}"><b>{{ x.nhan_vien|default:"—" }}</b><small>· {{ x.khach|default:"Khách lẻ" }}</small></td>
+        <td class="cb-so">{{ x.tong|tien_tran }}</td>
+        {% if g.ma != 'TM' and g.ma != 'DB' %}<td class="cb-so">{{ x.chuyen_khoan|tien_tran }}
+          <small class="{% if x.ck_lech %}cb-lech{% else %}cb-khop{% endif %}">{% if x.ck_lech %}⚠ nhận {{ x.ck_nhan_moi|tien_tran }}{% else %}✓ đã nhận{% endif %}</small></td>{% endif %}
+        <td class="cb-mo">{{ x.kiem_luc|date:"H:i" }}<small>· {{ x.nguoi_kiem }}</small></td>
+        <td class="cb-hanh-dong"><button type="button" class="cb-xoa" title="Bỏ kiểm tờ này" aria-label="Bỏ kiểm {{ x.bill_code }}"
+            hx-post="{% url 'pos:check_bill_xoa' x.pk %}" hx-target="#cb-so-lieu" hx-swap="innerHTML" hx-include="#cb-do,#cb-cd,#cb-xem" hx-confirm="Bỏ kiểm {{ x.bill_code }}?">✕</button></td>
+      </tr>

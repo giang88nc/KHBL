@@ -1,6 +1,7 @@
 {% load pos_extras %}{# POPUP SỬA MÃ CHỨNG TỪ 1 KHOẢN CK (23/09/2026) — lưu là ghi thẳng CardPay/CashPay lên KK #}
-<div class="cb-lop" onclick="if(event.target===this)this.remove()">
-  <form class="cb-hop" hx-post="{% url 'pos:check_bill_ck_sua' ck.id %}" hx-target="#cb-modal" hx-swap="innerHTML">
+<div class="cb-lop" onclick="if(event.target===this){this.remove();window.cbTapTrung&&cbTapTrung()}">
+  <form class="cb-hop" hx-post="{% url 'pos:check_bill_ck_sua' ck.id %}" hx-target="#cb-modal" hx-swap="innerHTML"
+        hx-include="#cb-xem" hx-disabled-elt="find .cb-hop__luu">
     <input type="hidden" name="d" value="{{ ngay|date:'Y-m-d' }}"><input type="hidden" name="do" value="1">
     <h3>GẮN MÃ HĐ CHO KHOẢN CK</h3>
     <dl class="cb-hop__tt">
@@ -13,7 +14,7 @@
     <label>Mã chứng từ (mã HĐ)
       <input name="ma" value="{{ ma_nhap|default:ck.ma|default:'' }}" placeholder="26-09-23-000096" autofocus required></label>
       
-    <div class="cb-hop__nut"><button type="button" onclick="document.getElementById('cb-modal').innerHTML=''">Đóng</button>
+    <div class="cb-hop__nut"><button type="button" onclick="document.getElementById('cb-modal').innerHTML='';window.cbTapTrung&&cbTapTrung()">Đóng</button>
       <button type="submit" class="cb-hop__luu">LƯU</button></div>
   </form>
 </div>

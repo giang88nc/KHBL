@@ -12,3 +12,4 @@
 @keyframes mapp-refresh-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.mapp-search.htmx-request .mapp-refresh svg{animation:none}}
 .mapp-shell{display:flex;flex-direction:column}.mapp-shell>.mapp-top{flex-shrink:0}#mobile-stage{flex:1;min-height:0}
+.mapp-nav:has(>a:nth-child(3):last-child){grid-template-columns:repeat(3,1fr)}

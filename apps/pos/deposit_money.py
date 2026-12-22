@@ -27,6 +27,19 @@ def safe_data(value):
     return json.loads(json.dumps(value,default=str))
 
 
+def bank_payment_pending(state, bank, *, direct_valid=None):
+    """Check the current declaration before linking a new invoice, even for a mixed payment."""
+    from .deposit_lifecycle import bank_proof
+    from .models import MoneyFlowSourceWrite
+    plan=getattr(state,'payment_plan',None) or {}
+    if plan.get('bank_status')=='review' or bank_proof(plan,bank,direct_valid=direct_valid)[1]:
+        return True
+    if getattr(state,'target',None)!='kk':
+        return False
+    return MoneyFlowSourceWrite.objects.filter(flow__source_system='KHBL',flow__source_type='gold_bill_deposit',
+            flow__source_id=state.trn_id,flow__direction='IN',status='pending').exists()
+
+
 def direct_settlement_valid(pk, amount, cash, bank):
     """Tiền cọc do money_flow IN v2 xác nhận không phụ thuộc chứng từ KÉT PMV.
 
@@ -40,7 +53,7 @@ def direct_settlement_valid(pk, amount, cash, bank):
         direction='IN', is_void=False, expected_amount=amount,
         cash_amount=cash, bank_amount=bank,
     ).first()
-    if not flow:
+    if not flow or min(cash,bank)<0 or cash+bank!=amount:
         return False
     write_ok = MoneyFlowSourceWrite.objects.filter(
         flow=flow, status='applied', total=amount, cash=cash, bank=bank,
@@ -53,11 +66,32 @@ def direct_settlement_valid(pk, amount, cash, bank):
     return received == bank
 
 
-def financial(c, pk):
-    h=D.header(c,pk)
+
+def batch_direct_settlements(headers,target):
+    """Bằng chứng IN v2 theo lô; cùng điều kiện với direct_settlement_valid."""
+    if target!='kk': return set()
+    from django.db.models import Sum
+    from .models import MoneyFlow, MoneyFlowBankReceipt, MoneyFlowSourceWrite
+    expected={h['TrnID']:tuple(Decimal(h.get(k) or 0) for k in ('TienCoc','CashPay','CardPay')) for h in headers if h.get('Status') in ('W','R','P','C')}
+    if not expected: return set()
+    flows=list(MoneyFlow.objects.filter(source_system='KHBL',source_type='gold_bill_deposit',source_id__in=expected,direction='IN',is_void=False)
+               .values('id','source_id','expected_amount','cash_amount','bank_amount'))
+    ids=[f['id'] for f in flows]
+    writes={(x['flow_id'],x['total'],x['cash'],x['bank']) for x in MoneyFlowSourceWrite.objects.filter(flow_id__in=ids,status='applied').values('flow_id','total','cash','bank')}
+    receipts={x['flow_id']:x['total'] for x in MoneyFlowBankReceipt.objects.filter(flow_id__in=ids,status='applied',direction='IN').values('flow_id').annotate(total=Sum('amount'))}
+    valid=set()
+    for f in flows:
+        amount,cash,bank=expected[f['source_id']]
+        if cash>=0 and bank>=0 and cash+bank==amount and (f['expected_amount'],f['cash_amount'],f['bank_amount'])==(amount,cash,bank) and (f['id'],amount,cash,bank) in writes and receipts.get(f['id'],Decimal(0))==bank:
+            valid.add(f['source_id'])
+    return valid
+
+
+def financial(c, pk, *, header=None):
+    h=header if header is not None else D.header(c,pk)
     if not h: raise ValueError('Phiếu không còn tồn tại.')
     tx=c.query('SELECT TillTxnID,TillID,Status,TrnTotalAmount FROM T_TILL_TXN WITH (NOLOCK) WHERE TrnRefID=?',(pk,))
-    links=c.query('SELECT d.TrnID,b.BillCode invoice_bill_code,b.Status,b.TienCoc,b.CustID FROM TRN_RT_BUYSELL_DatCoc d WITH (NOLOCK) '
+    links=c.query('SELECT d.TrnID,b.BillCode invoice_bill_code,b.Status,b.TienCoc,b.CustID,b.TrnDate invoice_date,b.TrnTime invoice_time FROM TRN_RT_BUYSELL_DatCoc d WITH (NOLOCK) '
                   'LEFT JOIN TRN_RT_BUYSELL b WITH (NOLOCK) ON b.TrnID=d.TrnID AND b.IsDel=\'0\' WHERE d.DatCocID=?',(pk,))
     changes=c.query('SELECT TrnID FROM TRN_RT_CHANGE_DatCoc WITH (NOLOCK) WHERE DatCocID=?',(pk,))
     amount=Decimal(h.get('TienCoc') or 0); cash=Decimal(h.get('CashPay') or 0); bank=Decimal(h.get('CardPay') or 0)
@@ -66,11 +100,10 @@ def financial(c, pk):
     if valid:
         detail=c.query('SELECT Amount,CrDr,GoldCcy FROM T_TILL_TXN_DETAIL WITH (NOLOCK) WHERE TillTxnID=?',(tx[0]['TillTxnID'],))
         valid=len(detail)==1 and detail[0]['Amount'] is not None and detail[0]['Amount']==cash and detail[0]['CrDr']=='+' and detail[0]['GoldCcy']=='VND'
-    direct_valid=direct_settlement_valid(pk,amount,cash,bank)
+    direct_valid=c.target=='kk' and direct_settlement_valid(pk,amount,cash,bank)
     settlement_valid=valid or direct_valid
     # 11/09/2026: MỘT hóa đơn cấn được NHIỀU phiếu cọc (GĐ chốt) → so Tiền cọc hóa đơn với TỔNG các
-    # phiếu gắn vào nó, không so với riêng phiếu này như trước. Phiếu cọc cũ chưa qua két vẫn tính là
-    # đã áp dụng (xem chung_tu_cu_du_dung) — nếu không thì bán xong màn ĐẶT-CỌC vẫn báo còn số dư.
+    # phiếu gắn vào nó. Phải khớp chứng từ quỹ hoặc bộ bằng chứng IN và quỹ hóa đơn đã chốt.
     tong_lk=Decimal(0)
     if links:
         r=c.query('SELECT ISNULL(SUM(d.TienCoc),0) t FROM TRN_RT_BUYSELL_DatCoc l WITH (NOLOCK) '
@@ -84,12 +117,20 @@ def financial(c, pk):
     refunded=False
     if not tx and not links and not changes and h['Status']=='W' and cash==bank==0:
         latest=Operation.objects.filter(target=c.target,trn_id=pk,status='done').order_by('-id').first()
-        refunded=bool(latest and latest.kind=='refund' and money_stamp(c,latest.evidence.get('after',{}).get('h',{}))==money_stamp(c,h))
+        refunded=bool(latest and latest.kind=='refund' and same_completed_money(c,latest.evidence.get('after',{}).get('h',{}),h))
         confirmed=confirmed or refunded
     return {'h':h,'tx':tx,'links':links,'changes':changes,'amount':amount,'cash':cash,'bank':bank,
             'valid':valid,'settlement_valid':settlement_valid,'direct_valid':direct_valid,
             'confirmed':confirmed,'applied':applied,'refunded':refunded,
             'balance':Decimal(0) if applied or refunded else amount if confirmed else None}
+
+
+
+def same_completed_money(c,before,after):
+    """So sánh kết quả đã hoàn tất; sửa metadata không làm mất dấu Đã hoàn."""
+    a=money_stamp(c,before); b=money_stamp(c,after)
+    if not a or not b: return False
+    return {k:v for k,v in a.items() if k!='stamp'}=={k:v for k,v in b.items() if k!='stamp'}
 
 
 def money_stamp(c,h):
@@ -148,6 +189,10 @@ def execute(op):
     c=PmvClient(op.target,tag='datcoc-money:'+op.username)
     try:
         f=financial(c,op.trn_id); validate_operation(op,f)
+        from .deposit_application import lock_reason
+        state=DepositOrderState.objects.filter(target=op.target,trn_id=op.trn_id).only('fulfilment','payment_plan').first()
+        reason=lock_reason(f,state)
+        if reason:raise ValueError(reason)
         if money_stamp(c,f['h'])!=op.evidence['stamp']: raise ValueError('Phiếu đã thay đổi từ khi lập yêu cầu.')
         bank=None if op.kind=='receive' and op.evidence.get('staff_confirmed') else bank_evidence(op,f['h'])
     except ValueError as exc:
@@ -174,6 +219,9 @@ def execute(op):
     try:
         # Re-read immediately before proc; user approval binds the complete financial snapshot.
         fresh=financial(c,op.trn_id); validate_operation(op,fresh)
+        state=DepositOrderState.objects.filter(target=op.target,trn_id=op.trn_id).only('fulfilment','payment_plan').first()
+        reason=lock_reason(fresh,state)
+        if reason:raise ValueError(reason)
         if op.kind=='receive' and DepositOrderState.objects.filter(target=op.target,trn_id=op.trn_id,fulfilment='cancelled').exists():
             raise ValueError('Đặt hàng đã hủy trước khi ghi thu cọc.')
         if money_stamp(c,fresh['h'])!=op.evidence['stamp']: raise ValueError('Phiếu vừa đổi trước khi ghi PMV.')
@@ -231,11 +279,13 @@ def action(request,pk,kind):
         ctx['bank_reconcile_message']=local.payment_plan.get('bank_message','') if local else ''
         if len(f['links'])==1 and f['links'][0]['Status']=='W': ctx['can_release']=True
         if kind=='history': return render(request,'pos/_dat_coc_money.html',ctx)
+        from .deposit_application import is_locked
+        if is_locked(f,local):
+            raise ValueError('Phiếu đã hoàn thành hoặc liên kết hóa đơn. Chỉ xem chứng từ cọc.')
         if kind=='cancel':
             form=forms.Form(request.POST or None)
         else:
-            state=DepositOrderState.objects.filter(target=c.target,trn_id=pk).first()
-            plan=state.payment_plan if state else {}
+            plan=local.payment_plan if local else {}
             form=MoneyForm(request.POST or None,initial={'cash':f['cash'] if kind=='refund' else plan.get('cash',f['amount']),
                            'bank':f['bank'] if kind=='refund' else plan.get('bank',0)})
         stamp={**money_stamp(c,f['h']),'kind':kind,'nonce':uuid.uuid4().hex}

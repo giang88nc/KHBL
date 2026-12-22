@@ -1,0 +1,9 @@
+{% load static %}<link rel="stylesheet" href="{% static 'css/mobile_order_area.css' %}?v=2"><div class="mo-area-fields" data-mobile-order-area data-wards-url="{% static 'data/vn_wards_2025.json' %}">
+  <div class="mo-area-pair">
+    <div class="mo-area-field"><label for="mo-province-input">Tỉnh / TP</label><div class="mo-combo"><input id="mo-province-input" name="province_name" maxlength="120" value="{{ address_record.province_name }}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" placeholder="Chọn tỉnh/TP"><button type="button" data-combo-toggle aria-label="Mở danh sách Tỉnh/TP">▾</button></div></div>
+    <div class="mo-area-field"><label for="mo-ward-input">Xã / Phường / Đặc khu</label><div class="mo-combo"><input id="mo-ward-input" name="ward_name" maxlength="120" value="{{ address_record.ward_name }}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" placeholder="Nhập tên xã/phường/đặc khu"><button type="button" data-combo-toggle aria-label="Mở danh sách Xã/Phường">▾</button></div></div>
+  </div>
+  <label>Khu vực<select name="region_name"><option value="">Chưa chọn</option>{% for region in region_choices %}<option value="{{ region }}" {% if address_record.region_name == region %}selected{% endif %}>{{ region }}</option>{% endfor %}</select></label>
+  <input type="hidden" name="address2" value="{{ address_record.address2 }}">
+  <datalist id="mo-provinces">{% for province, suggested_region in province_choices %}<option value="{{ province }}" data-region="{{ suggested_region }}"></option>{% endfor %}</datalist>
+</div>

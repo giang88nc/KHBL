@@ -21,7 +21,11 @@
       <input class="khbl-input" id="kh-qr-in" data-analyze-url="{% url 'pos:khach_qr_phan_tich' %}" placeholder="Đặt con trỏ vào đây rồi quét thẻ…" autocomplete="off" maxlength="8192" aria-describedby="kh-qr-help kh-qr-msg">
       
     </div>
-    <button class="khbl-btn khbl-btn--outline" type="button" id="kh-qr-btn">Điền vào biểu mẫu</button>
+    <div class="kh-qr__actions">
+      <input type="file" id="kh-qr-photo" data-camera-qr-input data-analyze-image-url="{% url 'pos:khach_qr_doc_anh' %}" accept="image/*" hidden>
+      <button class="khbl-btn khbl-btn--outline" type="button" data-camera-picker-button title="Chọn ảnh QR CCCD từ điện thoại" aria-label="Chọn ảnh QR CCCD từ điện thoại">📲</button>
+      <button class="khbl-btn khbl-btn--outline" type="button" id="kh-qr-btn">Điền vào biểu mẫu</button>
+    </div>
   </div>
   <div id="kh-qr-msg" role="status" aria-live="polite" style="margin:0 0 12px;font-size:12.5px"></div>
   <div id="kh-qr-preview" style="overflow:auto;max-height:260px"></div>

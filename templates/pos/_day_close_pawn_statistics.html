@@ -1,0 +1,5 @@
+{% load pos_extras %}
+<div class="dc-stat-wrap"><table class="dc-stat-table"><caption>GIAO DỊCH · Dòng tiền sổ sách</caption><thead><tr><th scope="col">Phương thức</th><th scope="col">Số giao dịch</th><th scope="col">Tiền vào</th><th scope="col">Tiền ra</th><th scope="col">Tiền ròng</th></tr></thead>
+{% if pawn_statistics %}<tbody>{% for r in pawn_statistics.rows %}<tr><th scope="row">{{ r.label }}</th><td>{{ r.count|floatformat:"0" }}</td><td>{{ r.incoming|tien_tran }}</td><td>{{ r.outgoing|tien_tran }}</td><td class="{% if r.net < 0 %}dc-stat-out{% endif %}">{{ r.net|tien_tran }}</td></tr>{% endfor %}</tbody>
+<tfoot><tr><th scope="row">TỔNG</th><td>{{ pawn_statistics.count|floatformat:"0" }}</td><td>{{ pawn_statistics.incoming|tien_tran }}</td><td>{{ pawn_statistics.outgoing|tien_tran }}</td><td>{{ pawn_statistics.net|tien_tran }}</td></tr></tfoot>
+{% else %}<tbody><tr><td colspan="5" class="dc-transfer-empty">Chưa tải được số liệu giao dịch.</td></tr></tbody>{% endif %}</table></div>

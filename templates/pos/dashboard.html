@@ -123,6 +123,16 @@
       {% empty %}<p class="dim">Chưa có vàng nhẫn 9999 đang tồn.</p>{% endfor %}
     </div>
   </section>
+  <section class="pg-tong__rings dash-in" style="--i:9">
+    <div class="pg-tong__panel-head"><div><span class="pg-tong__section-kicker">TỒN RIÊNG</span><h2>Vàng SJC</h2></div><span class="pg-tong__period num">{{ tq.sjc_tong.sl|sokhong }} món</span></div>
+    <div class="pg-tong__ring-total"><span>Tổng trọng lượng tồn</span><b class="num">{{ tq.sjc_tong.chi }} chỉ</b></div>
+    <div class="pg-tong__ring-table">
+      <div class="pg-tong__ring-head"><span>STT</span><span>TÊN</span><span>TRỌNG LƯỢNG</span><span>SL</span><span>TỔNG</span></div>
+      {% for r in tq.sjc %}
+      <div class="pg-tong__ring-row"><span class="pg-tong__ring-stt">{{ forloop.counter|stringformat:"02d" }}</span><b>{{ r.name }}</b><span class="num">{{ r.weight_chi }} chỉ</span><span class="num">{{ r.sl|sokhong }}</span><strong class="num">{{ r.total_chi }} chỉ</strong></div>
+      {% empty %}<p class="dim">Chưa có vàng SJC đang tồn.</p>{% endfor %}
+    </div>
+  </section>
 </div>
 {% endif %}
 {% endblock %}

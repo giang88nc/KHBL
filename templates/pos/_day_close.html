@@ -1,0 +1,35 @@
+{% load pos_extras l10n %}
+<div class="cb-lop dc-overlay" data-day-close-backdrop><section class="dc-dialog" role="dialog" aria-modal="true" aria-labelledby="dc-title">
+<header class="dc-head"><div><span class="dc-eyebrow">KIỂM KÊ CUỐI NGÀY · {{ day|date:"d/m/Y" }}</span><h2 id="dc-title">Chốt ngày</h2><p>Đối chiếu số sổ sách với số kiểm đếm thực tế.</p></div><button type="button" data-dc-close class="dc-close" aria-label="Đóng Chốt ngày">✕</button></header>
+<form id="dc-inventory-form" hx-post="{% url 'pos:check_bill_chot_ngay' %}" hx-target="#cb-modal" hx-swap="innerHTML" hx-disabled-elt="find button[type='submit']">
+<input type="hidden" name="tab" value="{{ active_tab }}" data-dc-active-tab><input type="hidden" name="section" value="all"><input type="hidden" name="d" value="{{ day|date:'Y-m-d' }}"><input type="hidden" name="revision" value="{{ revision }}">{% csrf_token %}
+{% if error %}<div class="dc-content"><div class="cb-tin cb-tin--loi" role="alert">{{ error }}</div></div>{% endif %}
+{% if saved %}<div class="dc-content"><div class="dc-saved" role="status">✓ Đã lưu kiểm kê ngày {{ day|date:"d/m/Y" }}.</div></div>{% endif %}
+{% if gold_sync_warning %}<div class="dc-content"><div class="cb-tin cb-tin--loi" role="status">Đã lưu tại KHBL. Chưa đồng bộ Sổ dẻ KHKT: {{ gold_sync_warning }} Hệ thống sẽ tự thử lại.</div></div>{% elif gold_sync_done %}<div class="dc-content"><div class="dc-saved" role="status">✓ Đã đồng bộ Vàng dẻ Đổi / Thâu sang KHKT đúng ngày {{ day|date:"d/m/Y" }}.</div></div>{% endif %}
+<div class="dc-tabs" role="tablist" aria-label="Nghiệp vụ kiểm kê"><button type="button" role="tab" id="dc-tab-retail" aria-controls="dc-retail" aria-selected="{% if active_tab == 'retail' %}true{% else %}false{% endif %}" data-dc-tab="retail">BÁN LẺ</button><button type="button" role="tab" id="dc-tab-gold" aria-controls="dc-gold" aria-selected="{% if active_tab == 'gold' %}true{% else %}false{% endif %}" data-dc-tab="gold">VÀNG DẺ</button><button type="button" role="tab" id="dc-tab-pawn" aria-controls="dc-pawn" aria-selected="{% if active_tab == 'pawn' %}true{% else %}false{% endif %}" data-dc-tab="pawn">CẦM ĐỒ</button><button type="button" role="tab" id="dc-tab-bank" aria-controls="dc-bank-panel" aria-selected="{% if active_tab == 'bank' %}true{% else %}false{% endif %}" data-dc-tab="bank">CHUYỂN KHOẢN</button></div>
+<div id="dc-retail" role="tabpanel" aria-labelledby="dc-tab-retail" {% if active_tab != 'retail' %}hidden{% endif %}>
+<div class="dc-content">
+{% include 'pos/_day_close_retail_statistics.html' %}
+</div></div>
+<div id="dc-pawn" role="tabpanel" aria-labelledby="dc-tab-pawn" {% if active_tab != 'pawn' %}hidden{% endif %}>
+<div class="dc-content">
+{% if pawn_error %}<div class="cb-tin cb-tin--loi" role="alert">{{ pawn_error }}</div>{% elif error and active_tab == 'pawn' %}<div class="cb-tin cb-tin--loi" role="alert">{{ error }}</div>{% endif %}
+<div class="dc-group-title">GIAO DỊCH SS</div>
+<div class="dc-pawn-transactions">{% for t in pawn_transactions %}<div class="dc-book"><label>{{ t.label }}</label><strong>{% if t.value is None %}—{% else %}{{ t.value|tien_tran }}{% endif %} <em>₫</em></strong></div>{% endfor %}</div>
+{% include 'pos/_day_close_pawn_statistics.html' %}
+</div></div>
+<div id="dc-gold" role="tabpanel" aria-labelledby="dc-tab-gold" {% if active_tab != 'gold' %}hidden{% endif %}>
+<div class="dc-content">
+{% if gold_error %}<div class="cb-tin cb-tin--loi" role="alert">{{ gold_error }}</div>{% elif error and active_tab == 'gold' %}<div class="cb-tin cb-tin--loi" role="alert">{{ error }}</div>{% endif %}
+<div class="dc-gold-wrap"><table class="dc-gold-table"><thead><tr><th rowspan="2" scope="col">LOẠI DẺ</th><th colspan="2" scope="colgroup" title="TL tổng = TL vàng + TL hột + TL hao">SỔ SÁCH · TL TỔNG</th><th colspan="2" scope="colgroup">THỰC TẾ</th><th colspan="2" scope="colgroup">CHÊNH LỆCH</th></tr><tr><th scope="col">Đổi SS</th><th scope="col">Thâu SS</th><th scope="col">Đổi TT</th><th scope="col">Thâu TT</th><th scope="col">Đổi CL</th><th scope="col">Thâu CL</th></tr></thead>
+<tbody>{% for g in gold_rows %}<tr><th scope="row">{{ g.label }}</th>{% for c in g.cells %}<td class="dc-gold-book">{% if c.book is None %}—{% else %}{{ c.book|floatformat:"3" }}{% endif %}</td>{% endfor %}{% for c in g.cells %}<td><input id="dc-{{ c.key }}" name="{{ c.key }}" type="number" min="0" max="999999999999999" step="0.001" value="{{ c.actual }}" placeholder="—" inputmode="decimal" aria-label="{{ g.label }} {% if c.source == 'exchange' %}Đổi{% else %}Thâu{% endif %} thực tế" data-dc-key="{{ c.key }}" data-dc-book="{% if c.book is not None %}{{ c.book|unlocalize }}{% endif %}" data-dc-places="3" data-dc-diff-target="dc-diff-{{ c.key }}"></td>{% endfor %}{% for c in g.cells %}<td><output id="dc-diff-{{ c.key }}" class="dc-diff" for="dc-{{ c.key }}">—</output></td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+<div class="dc-group-title dc-group-title--total">TỔNG ĐỔI + THÂU · TL TỔNG</div>
+{% for t in totals %}<div class="dc-row dc-total-row" data-dc-total="{{ t.keys }}" data-dc-total-book="{% if t.book is not None %}{{ t.book|unlocalize }}{% endif %}"><div class="dc-book"><label>{{ t.label }}</label><strong>{% if t.book is None %}—{% else %}{{ t.book|floatformat:"3" }}{% endif %} <em>chỉ</em></strong></div><output class="dc-total-actual" aria-label="{{ t.label }} thực tế">—</output><output class="dc-diff" aria-label="{{ t.label }} chênh lệch">—</output></div>{% endfor %}
+</div></div>
+<div id="dc-bank-panel" data-dc-accounts-ready="{% if bank_ready %}true{% else %}false{% endif %}" role="tabpanel" aria-labelledby="dc-tab-bank" {% if active_tab != 'bank' %}hidden{% endif %}>
+<div class="dc-content">
+{% if bank_error %}<div class="cb-tin cb-tin--loi" role="alert">{{ bank_error }}</div>{% elif error and active_tab == 'bank' %}<div class="cb-tin cb-tin--loi" role="alert">{{ error }}</div>{% endif %}
+{% include 'pos/_day_close_transfers.html' %}
+</div></div>
+<footer class="dc-foot dc-common-foot"><button type="submit" class="dc-save" {% if not can_save %}disabled{% endif %}>LƯU KIỂM KÊ</button></footer></form>
+</section></div>

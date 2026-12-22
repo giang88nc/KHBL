@@ -179,8 +179,11 @@ def tong_cua(g):
     # ── Tách PHƯƠNG THỨC THANH TOÁN: tiền mặt + chuyển khoản/thẻ = khách trả ──
     t["pay_method"] = g.get("pay_method") or "cash"
     raw = g.get("tien_mat")
-    if raw in (None, ""):                       # chưa đặt tay → mặc định theo phương thức
-        cash = tra if t["pay_method"] == "cash" else M.D0
+    if t["pay_method"] == "cash":
+        # Tiền mặt luôn theo tổng mới. Phiên cũ có thể còn số tiền của lần mở trước.
+        cash = tra
+    elif raw in (None, ""):
+        cash = M.D0
     elif tra < 0:
         # TIỆM TRẢ KHÁCH (bán-đổi dư, GĐ chốt 19/09/2026 cho CHIA tiền mặt + CK): ô tiền mặt là số tiệm trả bằng
         # tiền mặt (người bán gõ số dương), phần còn lại chuyển khoản. Cả hai mang dấu ÂM như khach_tra.

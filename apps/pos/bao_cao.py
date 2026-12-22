@@ -223,6 +223,198 @@ def khach_moi(c, d1, d2):
                             "WHERE DateOfJoining >= ? AND DateOfJoining < ?", (dau, cuoi))).get("so") or 0)
 
 
+def ma_tran(rows, cot):
+    """Pivot số liệu đã GROUP BY; giữ Decimal và cả các mã ngoài danh mục."""
+    cot = list(dict.fromkeys(cot + [(r.get("ma") or "").strip() or "—" for r in rows]))
+    def zero():
+        return {"mon": 0, "chi": M.D0, "tien": M.D0}
+    def cong(a, b):
+        for k in ("mon", "chi", "tien"):
+            a[k] += b[k]
+    nhom, tong_cot, tong = {}, [zero() for _ in cot], zero()
+    for r in rows:
+        ten = (r.get("nhom") or "").strip() or "Chưa xếp nhóm"
+        key = ten.casefold()
+        n = nhom.setdefault(key, {"ten": ten, "o": [zero() for _ in cot], "tong": zero()})
+        v = {"mon": int(r.get("mon") or 0), "chi": chi(r.get("ly")), "tien": M.dec(r.get("tien"))}
+        i = cot.index((r.get("ma") or "").strip() or "—")
+        cong(n["o"][i], v)
+        cong(n["tong"], v)
+        cong(tong_cot[i], v)
+        cong(tong, v)
+    return {"cot": cot, "dong": sorted(nhom.values(), key=lambda n: (-n["tong"]["tien"], n["ten"])),
+            "tong_cot": tong_cot, "tong": tong, "colspan": len(cot) + 2}
+
+
+NHOM_VANG_BAN = ("Nhẫn trơn", "SJC", "Bộ", "Bông", "Cara", "Dây", "Kiềng", "Lắc", "Mặt", "Tượng", "Vòng")
+TUOI_VANG_BAN = {"18K": "610", "24K": "980", "N9999": "9999", "SJC": "9999"}
+
+
+def ma_tran_vang_ban(rows):
+    """Ba tuổi vàng; SJC cộng chung 9999. Giữ nhóm hàng rỗng theo mẫu."""
+    mapped = []
+    for r in rows:
+        tuoi = TUOI_VANG_BAN.get((r.get("ma") or "").strip().upper())
+        if tuoi:
+            mapped.append(dict(r, ma=tuoi))
+    m = ma_tran(mapped, ["610", "980", "9999"])
+    nhom = {n["ten"].casefold(): n for n in m["dong"]}
+    ordered = []
+    for ten in NHOM_VANG_BAN:
+        n = nhom.pop(ten.casefold(), None)
+        if n is None:
+            n = {"o": [{"mon": 0, "chi": M.D0, "tien": M.D0} for _ in m["cot"]],
+                 "tong": {"mon": 0, "chi": M.D0, "tien": M.D0}}
+        ordered.append(dict(n, ten=ten))
+    m["dong"] = ordered + list(nhom.values())
+    m["colspan"] = 13
+    return m
+
+
+DE_TUOI = {"D18K": "610", "D24K": "980", "D9999": "9999", "DSJC": "9999"}
+DE_METRICS = ("tong_tl", "hot", "hao", "vang", "tien", "mon")
+
+
+def bang_de(doi, thau):
+    """Dẻ trong HD bán (cả đổi ngang + thâu) tách khỏi phiếu thâu độc lập."""
+    def zero():
+        return {k: 0 if k == "mon" else M.D0 for k in DE_METRICS}
+    def row(ten):
+        return {"ten": ten, "doi": zero(), "thau": zero(), "tong": zero()}
+    nhom = {tuoi: row("Dẻ " + tuoi) for tuoi in ("610", "980", "9999")}
+    khac = {}
+    for source, rows in (("doi", doi), ("thau", thau)):
+        for r in rows:
+            ma = (r.get("ma") or "").strip().upper() or "Chưa có mã"
+            tuoi = DE_TUOI.get(ma)
+            n = nhom[tuoi] if tuoi else khac.setdefault(ma, row("Dẻ Bạch kim (DBk)" if ma == "DBK" else ma))
+            for k in DE_METRICS:
+                v = int(r.get(k) or 0) if k == "mon" else M.dec(r.get(k)) if k == "tien" else chi(r.get(k))
+                n[source][k] += v
+                n["tong"][k] += v
+    total = row("TỔNG")
+    for n in nhom.values():
+        for source in ("doi", "thau", "tong"):
+            for k in DE_METRICS:
+                total[source][k] += n[source][k]
+    return {"dong": list(nhom.values()), "total": total, "ngoai_bang": list(khac.values()),
+            "tong": dict(total["tong"], chi=total["tong"]["vang"])}
+
+
+def cac_ma_tran(c, d1, d2):
+    """Tổng hợp tại KK, ba nguồn độc lập, không join kho để nhân dòng."""
+    dau, cuoi = _khoang(d1, d2)
+    ban = c.query(
+        "SELECT g.GroupName nhom, s.GoldCode ma, COUNT(*) mon, "
+        "SUM(ISNULL(s.GoldReal,0)) ly, SUM(ISNULL(s.SellAmount,0)) tien "
+        "FROM TRN_RT_BUYSELL_SELL s WITH (NOLOCK) JOIN TRN_RT_BUYSELL b WITH (NOLOCK) ON b.TrnID=s.TrnID "
+        "LEFT JOIN I_PRODUCT_GROUP g WITH (NOLOCK) ON g.GroupID=s.GroupID "
+        "WHERE b.IsDel='0' AND b.Status='C' AND b.CreatedDate >= ? AND b.CreatedDate < ? "
+        "GROUP BY g.GroupName, s.GoldCode", (dau, cuoi))
+    doi = c.query(
+        "SELECT s.GoldCode ma, COUNT(*) mon, SUM(ISNULL(s.TotalGoldWeight,0)) tong_tl, "
+        "SUM(ISNULL(s.DiamondWeight,0)) hot, SUM(ISNULL(s.Dirty,0)) hao, "
+        "SUM(ISNULL(s.GoldWeight,0)) vang, SUM(ISNULL(s.BuyAmount,0)) tien "
+        "FROM TRN_RT_BUYSELL_BUYGOLD s WITH (NOLOCK) JOIN TRN_RT_BUYSELL b WITH (NOLOCK) ON b.TrnID=s.TrnID "
+        "WHERE b.IsDel='0' AND b.Status='C' AND b.CreatedDate >= ? AND b.CreatedDate < ? "
+        "GROUP BY s.GoldCode", (dau, cuoi))
+    thau = c.query(
+        "SELECT GoldCode ma, COUNT(*) mon, "
+        "SUM(ISNULL(GoldWeight,0)+ISNULL(DiamondWeight,0)+ISNULL(Dirty,0)) tong_tl, "
+        "SUM(ISNULL(DiamondWeight,0)) hot, SUM(ISNULL(Dirty,0)) hao, "
+        "SUM(ISNULL(GoldWeight,0)) vang, SUM(ISNULL(TotalAmount,0)) tien "
+        "FROM TRN_RT_BUYGOLD WITH (NOLOCK) WHERE IsDel='0' AND Status='C' "
+        "AND CreatedDate >= ? AND CreatedDate < ? GROUP BY GoldCode", (dau, cuoi))
+    return [dict(ma_tran_vang_ban(ban), id="ban", ten="Vàng bán", mo_ta="18K → 610 · 24K → 980 · N9999 + SJC → 9999. Trọng lượng vàng thật, đã trừ hột.", dem="món"),
+            dict(bang_de(doi, thau), id="de", ten="Vàng đổi + Thâu", mo_ta="Vàng đổi: toàn bộ dẻ trong hóa đơn bán · Vàng thâu: dẻ trong phiếu thâu độc lập.", dem="dòng / phiếu")]
+
+
+def gom_nhan_vien(ban, ho_tro, thau, cam, ten):
+    """Gộp theo mã NV, gồm cả NV chỉ có lượt hỗ trợ và chưa có doanh số."""
+    ds = {}
+    def nv(ma, nhan=""):
+        ma = str(ma or "").strip()
+        return ds.setdefault(ma, {"ma": ma, "ten": ten.get(ma) or nhan or "Chưa gán nhân viên",
+                                  "so": 0, "hh": M.D0, "ban_ht": 0, "thau_ht": 0, "cam_ht": 0})
+    for n in ban:
+        nv(n["ma"], n["ten"]).update(so=n["so"], hh=n["hh"])
+    for counts, field in ((ho_tro, "ban_ht"), (thau, "thau_ht"), (cam, "cam_ht")):
+        for n in counts:
+            nv(n.get("ma"), n.get("ten", ""))[field] += int(n["so"])
+    total = {k: sum((n[k] for n in ds.values()), M.D0 if k == "hh" else 0)
+             for k in ("so", "hh", "ban_ht", "thau_ht", "cam_ht")}
+    for n in ds.values():
+        n["ht_tong"] = n["ban_ht"] + n["thau_ht"] + n["cam_ht"]
+        n["ty_trong"] = n["hh"] * 100 / total["hh"] if total["hh"] else M.D0
+    total["ht_tong"] = total["ban_ht"] + total["thau_ht"] + total["cam_ht"]
+    return sorted(ds.values(), key=lambda n: (-n["hh"], -n["ht_tong"], n["ten"])), total
+
+
+def dem_thau_nhan_vien(rows, groups):
+    """Một nhóm thâu nhiều dẻ = một lượt/NV; phiếu PMV riêng = một lượt."""
+    mapping = {}
+    for group in groups:
+        for trn in group["trn_ids"] or []:
+            mapping.setdefault(str(trn), str(group["id"]))
+    seen, counts = set(), {}
+    for r in rows:
+        ma = str(r.get("EmpID") or "").strip()
+        trn = str(r["TrnID"])
+        key = (ma, "nhom:" + mapping[trn] if trn in mapping else "phieu:" + trn)
+        if key not in seen:
+            seen.add(key)
+            counts[ma] = counts.get(ma, 0) + 1
+    return [{"ma": ma, "so": so} for ma, so in counts.items()]
+
+
+def nhan_vien_day_du(c, d1, d2):
+    from django.db import connection
+    from .models import GoldBill, ThauNhom
+    from .khcd_bao_nguoc import _bang
+
+    dau, cuoi = _khoang(d1, d2)
+    ten = {str(r["EmpID"]).strip(): (r.get("EmpName") or "").strip()
+           for r in c.query("SELECT EmpID, EmpName FROM T_EMPLOYEE WITH (NOLOCK)")}
+    # KK quyết định phiếu còn chốt hay đã hủy và ngày lập; MySQL giữ NV hỗ trợ.
+    ids = [r["TrnID"] for r in c.query(
+        "SELECT TrnID FROM TRN_RT_BUYSELL WITH (NOLOCK) WHERE IsDel='0' AND Status='C' "
+        "AND CreatedDate >= ? AND CreatedDate < ?", (dau, cuoi))]
+    supports = {}
+    for start in range(0, len(ids), 1000):
+        rows = GoldBill.objects.filter(target=c.target, trn_id__in=ids[start:start + 1000]).exclude(
+            emp_sup_id="").values_list("emp_sup_id", flat=True)
+        for ma in rows:
+            ma = ma.strip()
+            if ma:
+                supports[ma] = supports.get(ma, 0) + 1
+    thau = c.query("SELECT TrnID, EmpID FROM TRN_RT_BUYGOLD WITH (NOLOCK) "
+                   "WHERE IsDel='0' AND Status='C' AND CreatedDate >= ? AND CreatedDate < ?", (dau, cuoi))
+    groups = ThauNhom.objects.filter(nghiep_vu=ThauNhom.THAU).values("id", "trn_ids") if c.target == "kk" else []
+    with connection.cursor() as cur:
+        cur.execute(
+            f"SELECT l.employee_id, MAX(l.employee_name), COUNT(*) FROM {_bang('cd_loan_logs')} l "
+            "WHERE l.happened_at >= %s AND l.happened_at < %s AND l.operation_id BETWEEN 1 AND 7 "
+            f"AND NOT EXISTS (SELECT 1 FROM {_bang('cd_loan_logs')} x WHERE x.reverses_log_id=l.id) "
+            "GROUP BY l.employee_id", [dau, cuoi])
+        cam = [{"ma": ma, "ten": nhan or "", "so": so} for ma, nhan, so in cur.fetchall()]
+    return gom_nhan_vien(theo_nhan_vien(c, d1, d2), [{"ma": ma, "so": so} for ma, so in supports.items()],
+                         dem_thau_nhan_vien(thau, groups), cam, ten)
+
+
+def bao_cao_ma_tran(c, d1, d2):
+    """Chỉ tải các tổng và ba bảng đang hiển thị, dùng cache riêng."""
+    khoa = f"khbl:bao_cao:matrix:v4:{c.target}:{d1}:{d2}"
+    san = cache.get(khoa)
+    if san is not None:
+        return san
+    ban = ban_tong(c, d1, d2)
+    nv, nv_tong = nhan_vien_day_du(c, d1, d2)
+    kq = {"d1": d1, "d2": d2, "ban": ban, "nv": nv, "nv_tong": nv_tong, "matrices": cac_ma_tran(c, d1, d2),
+          "so_ngay": (dt.date.fromisoformat(d2) - dt.date.fromisoformat(d1)).days + 1, "luc": dt.datetime.now()}
+    cache.set(khoa, kq, NHO_TAM if d2 >= dt.date.today().isoformat() else NHO_TAM_CU)
+    return kq
+
+
 def chot_ky(c, d1, d2):
     """Gom trọn báo cáo một kỳ. Kỳ đã đóng thì số không đổi nữa → nhớ tạm lâu hơn."""
     hom_nay = dt.date.today().isoformat()
@@ -304,7 +496,7 @@ def trang(request):
     ctx = {"nav_active": "baocao", "ky": ky or "", "kys": KY, "d1": d1, "d2": d2,
            "hom_nay": hom_nay.isoformat()}
     try:
-        ctx["bc"] = chot_ky(S.client("bao_cao"), d1, d2)
+        ctx["bc"] = bao_cao_ma_tran(S.client("bao_cao"), d1, d2)
     except Exception as exc:                    # KK trục trặc thì báo rõ, không để trang trắng
         log.exception("Không dựng được báo cáo %s → %s", d1, d2)
         ctx["loi"] = S.error_message(exc)

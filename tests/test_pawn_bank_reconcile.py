@@ -49,7 +49,11 @@ class ReconcileTransactionTests(TestCase):
             c.execute('CREATE TABLE bank_notifications(id INTEGER,ref_code TEXT,bank_number TEXT,bank_name TEXT,transaction_time TEXT,trans_amount DECIMAL,direction TEXT,description TEXT,is_check INTEGER)')
 
     def setUp(self):
-        self.start=timezone.localtime().replace(tzinfo=None,microsecond=0)-dt.timedelta(minutes=5)
+        # Cố định giờ Việt Nam để mã phiên và mã hóa đơn cùng ngày với giao dịch,
+        # kể cả khi chạy bộ kiểm sau nửa đêm hoặc sang tháng khác.
+        self.start=dt.datetime(2026,9,17,10,0)
+        now=timezone.make_aware(self.start+dt.timedelta(minutes=5))
+        self.enterContext(patch.object(timezone,'now',return_value=now))
         self.ref=pawn_reference(self.start,977,3435)
         self.flow=MoneyFlow.objects.create(source_system='KHCD',source_type='cd_loan_log',source_id='3435',source_group_id='977',
             direction='IN',service='REDEEM',expected_amount=1000,cash_amount=1000,business_date=self.start.date())
@@ -150,7 +154,7 @@ class ReconcileTransactionTests(TestCase):
 
     def test_pmv_uncertain_commit_has_durable_retry_without_double_count(self):
         from contextlib import nullcontext
-        from apps.pos import money_in as MI
+        from apps.pos import money_in as MI, ck_tra_khach as CK
         from apps.pos.models import GoldBill,MoneyFlowSourceWrite
         self.flow.source_system='KHBL';self.flow.source_type='gold_bill_retail';self.flow.service='RETAIL'
         self.flow.source_id='TRBTEST';self.flow.source_bill_code='26-09-17-000014';self.flow.save()
@@ -158,13 +162,20 @@ class ReconcileTransactionTests(TestCase):
         GoldBill.all_objects.create(target='kk',trn_id='TRBTEST',bill_code='26-09-17-000014',
             trn_date=self.start.date(),trn_time=self.start.strftime('%H:%M:%S'),status='W',tong=1000,tien_mat=1000)
         self.notification(1,1000)
-        with patch.object(MI,'flow_lock',side_effect=lambda pk:nullcontext()),patch.object(MI,'check_source',return_value=(self.start,Decimal(1000),{})),patch.object(MI.gateway,'pmv_in_allocate',side_effect=[TimeoutError('lost commit response'),None]) as remote:
+        g = dict(trn_id=self.flow.source_id, bill_code=self.flow.source_bill_code)
+        snapshot = {'BillCode': self.flow.source_bill_code, 'CardPay': 0, 'CashPay': 1000, 'PayAmount': 1000}
+        with patch.object(MI,'flow_lock',side_effect=lambda pk:nullcontext()),patch.object(MI,'check_source',return_value=(self.start,Decimal(1000),snapshot)),patch.object(MI.gateway,'pmv_in_allocate',side_effect=[TimeoutError('lost commit response'),None]) as remote:
             result=MI.reconcile(self.flow.pk,self.qr.pk)
             self.assertEqual(result['status'],'pending')
             self.assertEqual(MoneyFlowBankReceipt.objects.get().status,'pending')
             self.assertEqual(MoneyFlowSourceWrite.objects.get().status,'pending')
+            tt=CK.qr_in_tinh_trang(g)
+            self.assertEqual((tt['pending'],tt['ds'][0]['checked'],tt['da_nhan'],CK.bang_chung(g)),(True,False,0,[]))
+            self.assertEqual(R.query('SELECT is_check FROM bank_notifications')[0]['is_check'],1)
             result=MI.reconcile(self.flow.pk,self.qr.pk)
             self.assertEqual(result['status'],'success')
+            tt=CK.qr_in_tinh_trang(g)
+            self.assertEqual((tt['pending'],tt['ds'][0]['checked'],tt['da_nhan'],len(CK.bang_chung(g))),(False,True,1000,1))
             self.assertEqual(MoneyFlowBankReceipt.objects.count(),1)
             self.assertEqual(remote.call_count,2)
             self.assertEqual(remote.call_args_list[0],remote.call_args_list[1])

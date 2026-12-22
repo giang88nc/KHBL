@@ -34,6 +34,8 @@ def config(request):
             view_lines=[dict(ProductCode='SP001',ProductDesc='Dây hoa sen',GoldCode='N9999',Size='0',GoldWeight=3.220,unit='chỉ',SL=1),
                         dict(ProductCode='SP002',ProductDesc='Cara hoa sen',GoldCode='18K',Size='14',GoldWeight=.540,unit='chỉ',SL=1),
                         dict(ProductCode='',ProductDesc='Vòng theo mẫu khách',GoldCode='24K',Size='0',GoldWeight=2.396,unit='chỉ',SL=1)],
+            requirements_html='<p>Đặt 2 nhẫn giống y mẫu:</p><p>Yêu cầu: đặc lòng, đánh bóng.</p><p>Ni: 12 / 16; khắc tên: Minh – Anh.</p>',
+            requirements_summary='Đặt 2 nhẫn giống y mẫu; đặc lòng, đánh bóng; Ni 12 / 16; khắc Minh – Anh.',
             receipt_qr=segno.make('TDC260900000001',micro=False).svg_data_uri(),deposit_print_calibration=L.css(layout))
         response=render(request,'pos/dat_coc_print.html',ctx)
         response['Cache-Control']='private, no-store'

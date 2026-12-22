@@ -1,0 +1,31 @@
+<div class="dc-photo-group dc-photo-group--{{ group }}" role="group" aria-label="{{ label }}" data-photo data-label="{{ label }}">
+  <div class="dc-photo-label">
+    <b>{{ label }}</b>
+    <span role="status" aria-label="Số ảnh {{ label|lower }}">{% if slots.0.url and slots.1.url and slots.2.url %}3{% elif slots.0.url and slots.1.url or slots.1.url and slots.2.url or slots.0.url and slots.2.url %}2{% elif slots.0.url or slots.1.url or slots.2.url %}1{% else %}0{% endif %}/{{ slots|length }}</span>
+  </div>
+  {% for photo in slots %}
+  <div class="dc-photo" data-photo-slot="{{ photo.key }}">
+    <button type="button" class="dc-photo-preview" title="{% if photo.url %}Xem{% elif form %}Chọn{% else %}Chưa có{% endif %} {{ photo.label|lower }}" {% if not form and not photo.url %}disabled{% endif %}>
+      <img {% if photo.url %}src="{{ photo.url }}" data-original="{{ photo.url }}"{% else %}hidden{% endif %} alt="{{ photo.label }}" loading="lazy" decoding="async" data-dc-photo-preview>
+      <span class="dc-photo-empty" aria-hidden="true">{% if form %}+{% else %}–{% endif %}</span>
+      <span class="dc-photo-index" aria-hidden="true">{{ forloop.counter }}</span>
+    </button>
+    {% if form %}
+    <input type="file" hidden name="photo_{{ photo.key }}" accept="image/jpeg,image/png,image/webp">
+    <input type="hidden" name="remove_photo_{{ photo.key }}" value="0">
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if form %}
+  <div class="dc-photo-actions">
+    <input type="file" hidden multiple accept="image/jpeg,image/png,image/webp" data-dc-photo-input>
+    <button type="button" data-dc-photo-pick="camera" aria-label="Chụp {{ label|lower }}" title="Chụp {{ label|lower }}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 6.5H7l2-3h6l2 3h3.5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>Chụp
+    </button>
+    <button type="button" data-dc-photo-pick="file" aria-label="Tải {{ label|lower }} từ máy" title="Tải {{ label|lower }} từ máy">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3" width="19" height="18" rx="3"/><circle cx="8" cy="8.5" r="1.5"/><path d="m3 17 5-5 4 4 4-5 5 5"/></svg>Chọn
+    </button>
+  </div>
+  <div class="dc-photo-full">✓ Đủ ảnh</div>
+  {% endif %}
+</div>

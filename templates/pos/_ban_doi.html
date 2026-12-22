@@ -33,6 +33,7 @@ Chọn/chụp chỉ tạo ẢNH CHỜ theo phiên (nhãn "chờ", có ×); THANH
     <label><span>TL HỘT</span>
       <input name="tl_hot" id="o-tlhot" class="khbl-input r" inputmode="decimal" placeholder="0">
       <i class="pg-doi-nhap__dv" data-dvtl>ly</i></label>
+    <label><span class="pg-hao-label">TL HAO <input type="checkbox" name="dirty_auto" id="o-dirty-auto" value="1" aria-label="Tu tinh TL hao" title="3 ly/chi (3%)"></span><input name="dirty" id="o-dirty" class="khbl-input r" inputmode="decimal" placeholder="0"><i class="pg-doi-nhap__dv" data-dvtl>ly</i></label>
     <label><span>TL VÀNG</span>
       <output id="o-tlvang" class="khbl-input r pg-ro">0</output></label>
     {# Ô GIÁ theo tick (GĐ chốt 07/09/2026): tick → GIÁ BÁN RA (MySQL sell) · bỏ tick → GIÁ THÂU VÀO (MySQL buy); sửa tay được #}
@@ -58,19 +59,20 @@ Chọn/chụp chỉ tạo ẢNH CHỜ theo phiên (nhãn "chờ", có ×); THANH
     <table class="pg-tb pg-tb--gon">
       <thead><tr>
         <th class="w-stt">#</th><th>LOẠI DẺ</th><th>KIỂU</th>
-        <th class="r">TỔNG TL</th><th class="r">TL HỘT</th><th class="r">TL VÀNG</th>
+        <th class="r">TỔNG TL</th><th class="r">TL HỘT</th><th class="r">TL HAO</th><th class="r">TL VÀNG</th>
         <th class="r">GIÁ</th><th class="r">THÀNH TIỀN</th><th class="w-x"></th>
       </tr></thead>
       <tbody>
         {% for x in g.doi %}
         <tr class="{% if x.row.DoiNgang == '1' %}pg-tr-ngang{% endif %}">
           <td class="w-stt dim">{{ forloop.counter }}</td>
-          <td><span class="pg-tuoi">{{ x.row.GoldCode|tuoi }}</span> <i class="pg-tb__phu mono">{{ x.row.GoldCode }}</i></td>
-          <td>{% if x.row.DoiNgang == '1' %}<span class="pg-badge pg-badge--ngang">⇄ ngang</span>{% else %}<span class="pg-badge pg-badge--thau">thâu</span>{% endif %}</td>
+          <td><span class="pg-tuoi">{{ x.row.GoldCode|tuoi }}</span></td>
+          <td>{% if x.row.DoiNgang == '1' %}<span class="pg-badge pg-badge--ngang">⇄ ngang</span>{% else %}<span class="pg-badge pg-badge--thau">↪ thâu</span>{% endif %}</td>
           <td class="r mono">{{ x.row.TotalGoldWeight|tl_chi:x.row.PriceUnit }}</td>
           <td class="r mono dim">{{ x.row.DiamondWeight|tl_chi:x.row.PriceUnit }}</td>
+          <td class="r mono dim">{{ x.row.Dirty|default:"0"|tl_chi:x.row.PriceUnit }}</td>
           <td class="r mono">{{ x.row.GoldWeight|tl_chi:x.row.PriceUnit }}</td>
-          <td class="r mono">{{ x.row.BuyRate|don_gia }}</td>
+          <td class="r mono {% if x.row.DoiNgang == '1' %}pg-doi-rate--ngang{% else %}pg-doi-rate--thau{% endif %}">{{ x.row.BuyRate|don_gia }}</td>
           <td class="r mono b">{{ x.tien|tien_tran }}</td>
           <td class="w-x">
             {% if not phieu_chot %}<button class="pg-x" type="button" title="Bỏ dòng này"
@@ -79,7 +81,7 @@ Chọn/chụp chỉ tạo ẢNH CHỜ theo phiên (nhãn "chờ", có ×); THANH
           </td>
         </tr>
         {% empty %}
-        <tr class="pg-tb__trong pg-tb__trong--nho"><td colspan="9">
+        <tr class="pg-tb__trong pg-tb__trong--nho"><td colspan="10">
           <span>Khách không đổi vàng cũ thì bỏ trống phần này</span>
         </td></tr>
         {% endfor %}

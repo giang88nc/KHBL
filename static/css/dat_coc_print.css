@@ -51,3 +51,13 @@ table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{vertical-alig
 .config-preview .preview-toolbar,.config-preview .preview-hint,.config-preview .print-status{display:none}.config-preview #receipt-pages{padding:0;overflow:hidden}.config-preview .deposit-paper{margin:0;box-shadow:none}
 .config-preview [data-dc-block]{cursor:move;touch-action:none}.config-preview [data-dc-block]:hover{outline:1px dashed #8751b2}.config-preview .block-selected{outline:2px solid #8751b2!important}
 @media print{#receipt-pages{height:210mm;overflow:hidden!important}.deposit-paper{break-before:auto!important;break-after:auto!important;margin-bottom:0!important}#receipt-pages>[data-continuation]{display:none!important}[data-dc-block]{outline:none!important}}
+
+/* Mô tả/lưu ý có vùng riêng trong cấu hình Mẫu in CỌC. */
+.customer-order-description,.customer-notice{overflow:hidden;font-size:var(--dc-font,8pt);line-height:1.18;padding:.6mm 1mm;color:#000;background:#fff}
+.customer-order-description{border:.2mm solid #cfc6b4}
+.customer-order-description:empty{border:0;background:none}
+.customer-order-description strong,.customer-notice>div>strong{display:block;margin-bottom:.5mm}
+.customer-order-html p,.customer-order-html div,.customer-notice p{margin:.4mm 0}
+.customer-order-html ul,.customer-order-html ol{margin:.4mm 0;padding-left:4mm}
+.customer-notice{border-top:.2mm solid #cfc6b4;font-size:var(--dc-font,7.5pt)}
+.store-order-description{flex-shrink:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow-wrap:anywhere;overflow:hidden;text-overflow:ellipsis;max-height:calc(2.4em + .7mm);font-size:calc(var(--dc-font,6.7pt)*.9);line-height:1.2;border-top:.2mm dotted #aaa;padding-top:.5mm;margin-top:.5mm}

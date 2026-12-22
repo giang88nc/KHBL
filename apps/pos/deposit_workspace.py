@@ -1,5 +1,4 @@
 """Danh sách công việc đặt hàng; tổng hợp từ bản đọc có thời điểm, không suy ra số dư tiền."""
-import copy
 import datetime as dt
 from collections import Counter, defaultdict
 from decimal import Decimal
@@ -10,27 +9,38 @@ from django.utils import timezone
 
 from . import deposit_orders as O
 
-QUICK = [('', 'Tất cả công việc'), ('overdue', 'Quá hẹn'), ('today', 'Hẹn hôm nay'),
+QUICK = [('', 'Tất cả công việc'), ('pending','Chưa giao'), ('review','Cần xác minh'),
+         ('overdue', 'Quá hẹn'), ('today', 'Hẹn hôm nay'),
          ('call', 'Cần liên hệ'), ('callback', 'Đến lịch gọi lại'), ('money', 'Cọc cần đối soát'),
          ('unassigned', 'Chưa phân công'), ('cancelled', 'Đã hủy'), ('conflict', 'Hàng cần kiểm tra')]
 SOURCES = [('', 'Mọi nguồn hàng'), ('stock', 'Có sẵn'), ('new', 'Đặt mới')]
-FULFILMENT = {'waiting': 'Đơn mới', 'ready': 'Hàng sẵn sàng', 'partial': 'Giao một phần',
-              'delivered': 'Hoàn thành - đặt', 'applied': 'Hoàn thành - áp dụng', 'cancelled': 'Đã hủy', 'unknown': 'Cần xác nhận tiến độ',
-              'new':'Đơn mới','ordering':'Đang đặt hàng','crafting':'Thợ đang làm','shipping':'Đang giao'}
+PROGRESS_FILTER = [('', 'Tất cả tiến độ'), ('new','Phiếu mới'), ('ordering','Đang đặt hàng'), ('crafting','Thợ đang làm'), ('ready','Sẵn sàng'), ('delivered','Hoàn thành'), ('cancelled','Hủy')]
+SAMPLE_ALERT_STAGES = {'ready', 'cancelled'}
+TAB_COUNTS_KEY = 'datcoc:tab-counts:v2:'
+
+FULFILMENT = {'waiting': 'Phiếu mới', 'ready': 'Hàng sẵn sàng', 'partial': 'Giao một phần',
+              'delivered': 'Hoàn thành', 'applied': 'Hoàn thành', 'cancelled': 'Đã hủy', 'unknown': 'Cần xác nhận tiến độ',
+              'new':'Phiếu mới','ordering':'Đang đặt hàng','crafting':'Thợ đang làm','shipping':'Đang giao'}
 
 
 def invalidate(target):
     cache.delete('datcoc:workspace:v2:' + target)
+    cache.delete(TAB_COUNTS_KEY + target)
+
+
+def _overlay_snapshot(result, target):
+    # Cache chứa bản KK thuần. Bộ nhớ đệm Django trả bản giải tuần tự riêng từng lượt.
+    from .document_contacts import overlay_many
+    from .deposit_money import batch_direct_settlements
+    headers = overlay_many("KHBL_DEPOSIT", result["headers"], target, isolate_pending=True)
+    return dict(result, headers=headers, direct_settlements=batch_direct_settlements(headers, target))
 
 
 def read_snapshot(c, refresh=False):
     key = 'datcoc:workspace:v2:' + c.target
     result = None if refresh else cache.get(key)
     if result is not None:
-        result=copy.deepcopy(result)
-        from .document_contacts import overlay_many
-        result["headers"]=overlay_many("KHBL_DEPOSIT",result["headers"],c.target)
-        return result
+        return _overlay_snapshot(result,c.target)
     headers = c.query(
         'SELECT TOP 20001 d.TrnID,d.BillCode,d.TrnDate,d.TrnTime,d.TrnDateTime_Upd,d.TienCoc,d.Status, '
         'd.Description,d.ShopID,d.UserID_Upd,d.CashPay,d.CardPay,d.EmpID,d.CustID,e.EmpName,k.CustName,k.Phone '
@@ -50,18 +60,26 @@ def read_snapshot(c, refresh=False):
         "FROM T_TILL_TXN t WITH (NOLOCK) JOIN TRN_DATCOC d WITH (NOLOCK) ON d.TrnID=t.TrnRefID "
         "LEFT JOIN T_TILL_TXN_DETAIL x WITH (NOLOCK) ON x.TillTxnID=t.TillTxnID "
         "GROUP BY t.TillTxnID,t.TrnRefID,t.Status,t.TillID,t.TrnTotalAmount")
-    links=c.query("SELECT d.DatCocID,b.TrnID,b.CustID,b.TienCoc,b.Status,'sell' kind,b.BillCode invoice_bill_code, "
-        "(SELECT COUNT(*) FROM T_TILL_TXN t WITH (NOLOCK) WHERE t.TrnRefID=b.TrnID) invoice_tx_count, "
-        "(SELECT COUNT(*) FROM T_TILL_TXN t WITH (NOLOCK) WHERE t.TrnRefID=b.TrnID AND t.Status='P' AND t.TillID IS NOT NULL) invoice_posted "
-        "FROM TRN_RT_BUYSELL_DatCoc d WITH (NOLOCK) "
-        "JOIN TRN_RT_BUYSELL b WITH (NOLOCK) ON b.TrnID=d.TrnID WHERE b.IsDel='0' "
-        "UNION ALL SELECT DatCocID,TrnID,NULL,NULL,NULL,'change',NULL,0,0 FROM TRN_RT_CHANGE_DatCoc WITH (NOLOCK)")
+    # KK 2005 chọn nested loops rất tốn kém khi đếm quỹ riêng cho từng liên kết.
+    # DISTINCT trước khi gom để nhiều cọc cùng HĐ không nhân số chứng từ quỹ.
+    links=c.query("""SELECT d.DatCocID,d.TrnID,b.CustID,b.TienCoc,b.Status,'sell' kind,
+            b.BillCode invoice_bill_code,b.TrnDate invoice_date,b.TrnTime invoice_time,
+            ISNULL(a.tx_count,0) invoice_tx_count, ISNULL(a.tx_posted,0) invoice_posted
+        FROM TRN_RT_BUYSELL_DatCoc d WITH (NOLOCK)
+        LEFT JOIN TRN_RT_BUYSELL b WITH (NOLOCK) ON b.TrnID=d.TrnID AND b.IsDel='0'
+        LEFT HASH JOIN (
+            SELECT t.TrnRefID,COUNT(*) AS tx_count,
+                SUM(CASE WHEN t.Status='P' AND t.TillID IS NOT NULL THEN 1 ELSE 0 END) AS tx_posted
+            FROM T_TILL_TXN t WITH (NOLOCK)
+            INNER HASH JOIN (SELECT DISTINCT TrnID FROM TRN_RT_BUYSELL_DatCoc WITH (NOLOCK)) i
+                ON t.TrnRefID=i.TrnID
+            GROUP BY t.TrnRefID
+        ) a ON a.TrnRefID=d.TrnID
+        UNION ALL SELECT DatCocID,TrnID,NULL,NULL,NULL,'change',NULL,NULL,NULL,0,0
+        FROM TRN_RT_CHANGE_DatCoc WITH (NOLOCK)""")
     result = {'headers': headers, 'items': dict(grouped), 'funds':funds,'links':links,'as_of': timezone.now()}
     cache.set(key, result, 30)
-    result=copy.deepcopy(result)
-    from .document_contacts import overlay_many
-    result["headers"]=overlay_many("KHBL_DEPOSIT",result["headers"],c.target)
-    return result
+    return _overlay_snapshot(result,c.target)
 
 
 def prepare(snapshot, today=None, now=None):
@@ -70,6 +88,10 @@ def prepare(snapshot, today=None, now=None):
     invoice_totals=defaultdict(Decimal)
     for link in snapshot.get('links',[]):
         if link['kind']=='sell': invoice_totals[link['TrnID']]+=amounts.get(link['DatCocID'],Decimal(0))
+    funds_by_id=defaultdict(list)
+    links_by_id=defaultdict(list)
+    for item in snapshot.get('funds',[]): funds_by_id[item['TrnRefID']].append(item)
+    for item in snapshot.get('links',[]): links_by_id[item['DatCocID']].append(item)
     rows = []
     for original in snapshot['headers']:
         row = O.enrich(dict(original), today=today)
@@ -88,14 +110,18 @@ def prepare(snapshot, today=None, now=None):
         row['new_count'] = row['line_count'] - row['stock_count']
         row['source_label'] = 'appMobile' if row['mobile_order'] else 'PMV'
         row['estimate'] = row['estimate'] or None
-        tx=[t for t in snapshot.get('funds',[]) if t['TrnRefID']==row['TrnID']]
-        links=[l for l in snapshot.get('links',[]) if l['DatCocID']==row['TrnID']]
+        tx=funds_by_id[row['TrnID']]
+        links=links_by_id[row['TrnID']]
         row['application_links']=[l for l in links if l['kind']=='sell']
+        row['application_changes']=[l for l in links if l['kind']=='change']
         row['application_codes']=' · '.join(l.get('invoice_bill_code') or l['TrnID'] for l in row['application_links'])
         cash,bank,total=(Decimal(row.get(k) or 0) for k in ('CashPay','CardPay','TienCoc'))
         valid=(len(tx)==1 and tx[0]['Status']=='P' and tx[0]['TillID'] and tx[0]['TrnTotalAmount']==cash and
                tx[0]['detail_count']==tx[0]['amount_count']==1 and tx[0]['cash_amount']==cash and not tx[0]['bad_detail'] and
                cash>=0 and bank>=0 and cash+bank==total)
+        row['direct_valid']=row['TrnID'] in snapshot.get('direct_settlements',set())
+        valid=valid or row['direct_valid']
+        row['settlement_valid']=bool(valid)
         if valid and row['Status']=='P' and not links:
             row.update(money_confirmed=True,money_balance=total,money_name='Đã thu · còn giữ')
         elif valid and row['Status']=='C' and len(links)==1 and links[0]['kind']=='sell' and links[0]['Status']=='C' and links[0].get('invoice_tx_count')==links[0].get('invoice_posted')==1 and links[0]['TienCoc']==invoice_totals[links[0]['TrnID']] and links[0]['CustID']==row['CustID']:
@@ -103,6 +129,23 @@ def prepare(snapshot, today=None, now=None):
         elif links: row['money_name']='Đã liên kết · chờ chốt' if valid and len(links)==1 and links[0]['Status']=='W' else 'Cọc liên kết · cần đối soát'
         rows.append(row)
     return rows
+
+
+def workspace_rows(c, snapshot, *, stock_details=False, notices=True):
+    from .deposit_operations import overlay
+    from .deposit_review import annotate, stock_codes, read_stock
+    from apps.pmv.client import PmvClient
+    rows = overlay(prepare(snapshot), c.target)
+    if notices and c.target == 'kk':
+        from .deposit_sms import sent_summaries
+        sent = sent_summaries([r['TrnID'] for r in rows])
+        for row in rows:
+            row['last_notice'] = sent.get(row['TrnID'], '')
+    stock_client = PmvClient('kk', tag='deposit-stock-live') if stock_details and c.target!='kk' else c
+    codes = {key for r in rows if r['fulfilment'] not in ('delivered','applied','cancelled')
+             for key in stock_codes(r['items'])}
+    products = read_stock(stock_client, codes, details=stock_details)
+    return classify(annotate(rows, c, products=products)), products
 
 
 def classify(rows, today=None, now=None):
@@ -118,9 +161,12 @@ def classify(rows, today=None, now=None):
         promise = row['promise_date']
         row['overdue'] = bool(row['active'] and promise and promise < today)
         row['today_due'] = bool(row['active'] and promise == today)
-        row['callback_due'] = bool(row['active'] and row['next_contact'] and row['next_contact'] <= now)
-        row['needs_call'] = row['active'] and row['fulfilment'] == 'ready' and not row['contacted']
-        row['needs_money'] = not row['money_confirmed'] or row.get('bank_status') == 'review'
+        contactable = row['active'] and not row.get('reminder_blocked')
+        row['callback_due'] = bool(contactable and row['next_contact'] and row['next_contact'] <= now)
+        row['needs_call'] = contactable and row['fulfilment'] == 'ready' and not row['contacted'] and not row.get('last_notice')
+        row['needs_money'] = row['active'] and (
+            row.get('money_status') in ('pending','review') or row.get('bank_status') == 'review'
+            or bool(row.get('financial_warning')) or (not row.get('money_status') and not row['money_confirmed']))
         row['hold_conflict'] = row['hold_conflict'] or (row['active'] and any(
             len(codes[i['ProductCode'].casefold()]) > 1 for i in row['items'] if i['ProductCode'] and i['Mode']=='stock'))
         if row['overdue']:
@@ -129,10 +175,14 @@ def classify(rows, today=None, now=None):
             row['due_text'] = 'Hẹn hôm nay'
         else:
             row['due_text'] = ''
-        if row['callback_due']:
+        if row.get('review_warning'):
+            task = row['review_warning']
+        elif row['callback_due']:
             task = 'Đến lịch gọi lại'
+        elif row.get('last_notice'):
+            task = row['last_notice']
         elif row['needs_call']:
-            task = 'Xác nhận đã báo hàng cho khách' if row['contacted'] is None else 'Thông báo khách: hàng đã sẵn sàng'
+            task = 'Chưa có tin đã gửi'
         elif row['overdue']:
             task = 'Xác nhận lịch lấy hàng' if row['fulfilment'] == 'ready' else 'Kiểm tra tiến độ, báo khách'
         elif row['next_contact'] and row['active']:
@@ -145,6 +195,8 @@ def classify(rows, today=None, now=None):
             task = 'Kiểm tra xử lý cọc khi hủy'
         else:
             task = row['work_note'] or ('Theo dõi ngày hẹn' if row['active'] else 'Tra cứu lịch sử')
+        row['sample_due']=bool(row.get('held_samples') and row['fulfilment'] in ('ready','shipping','cancelled','applied','delivered'))
+        row['sample_codes']=', '.join(s['code'] for s in row.get('held_samples',[]))
         row['next_task'] = task
         row['state_css'] = {'waiting': 'W', 'ready': 'R', 'delivered': 'C', 'applied': 'applied', 'cancelled': 'D',
                             'partial': 'P', 'unknown': 'unknown','new':'new','ordering':'ordering','crafting':'crafting','shipping':'shipping'}[row['fulfilment']]
@@ -153,7 +205,13 @@ def classify(rows, today=None, now=None):
 
 def matches(row, data, emp_id=''):
     tab = data.get('tab', 'all')
-    if tab == 'all' and not row['active']: return False
+    progress=data.get('progress')
+    quick=data.get('quick')
+    if tab == 'all' and not row['active'] and progress not in ('cancelled','delivered') and quick not in ('review','cancelled'): return False
+    applied=bool(row.get('application_applied'))
+    if tab == 'applied' and not (applied or row['fulfilment'] in ('delivered','applied')): return False
+    actual='delivered' if applied else {'waiting':'new','applied':'delivered'}.get(row['fulfilment'],row['fulfilment'])
+    if progress and actual!=progress: return False
     if tab == 'new' and row['fulfilment'] not in ('waiting', 'new'): return False
     if tab == 'ordering' and row['fulfilment'] not in ('ordering', 'crafting'): return False
     if tab == 'ready' and row['fulfilment'] != 'ready': return False
@@ -169,10 +227,13 @@ def matches(row, data, emp_id=''):
     if data.get('source') == 'stock' and not row['stock_count']: return False
     if data.get('source') == 'new' and not row['new_count']: return False
     q = (data.get('q') or '').strip().casefold()
-    if q and q not in ' '.join(str(row.get(k) or '') for k in
-                               ('TrnID','BillCode','application_codes','CustName','Phone','responsible','item_summary')).casefold(): return False
-    quick = data.get('quick')
-    flags = {'overdue': row['overdue'], 'today': row['today_due'], 'call': row['needs_call'] or row['callback_due'],
+    if q:
+        fields = [str(row.get(k) or '') for k in ('TrnID','BillCode','application_codes','CustName','Phone','responsible','item_summary')]
+        fields.extend(str(i.get(k) or '') for i in row['items'] for k in ('ProductCode','ProductDesc'))
+        fields.append(row.get('sample_codes',''))
+        if q not in ' '.join(fields).casefold(): return False
+    flags = {'pending':row['active'], 'review':bool(row.get('review_warning')),
+             'overdue': row['overdue'], 'today': row['today_due'], 'call': row['needs_call'] or row['callback_due'],
              'callback': row['callback_due'], 'money': row['needs_money'],
              'unassigned': row['active'] and not row.get('EmpID'),
              'cancelled': row['fulfilment'] == 'cancelled', 'conflict': row['hold_conflict']}
@@ -190,6 +251,8 @@ def sorted_rows(rows, sort='newest', tab='all'):
     # Stable second ordering: most recent order first.
     rows = sorted(rows, key=lambda r: (str(r.get('TrnDate') or ''), r['TrnID']), reverse=True)
     far = dt.date.max
+    if sort == 'used':
+        return sorted(rows, key=lambda r: r['used_at'].timestamp() if r.get('used_at') else float('-inf'), reverse=True)
     if sort == 'newest': return rows
     if sort == 'delivered':
         return sorted(rows, key=lambda r: (bool(r['delivered_at']), str(r['delivered_at'] or '')), reverse=True)
@@ -207,14 +270,23 @@ def summarize(rows):
             'pending': sum(r['active'] for r in rows), 'overdue': sum(r['overdue'] for r in rows),
             'call': sum(r['needs_call'] or r['callback_due'] for r in rows),
             'money': sum(r['needs_money'] for r in rows), 'conflict': sum(r['hold_conflict'] for r in rows),
-            'confirmed_balance':sum((r['money_balance'] for r in rows if r['money_confirmed']),Decimal(0))}
+            'review': sum(bool(r.get('review_warning')) for r in rows),
+            'confirmed_balance':sum((r['money_balance'] for r in rows if r['money_confirmed']
+                                     and r.get('money_status','received')=='received' and not r.get('locked')
+                                     and not r.get('review_warning')
+                                     and r['active']),Decimal(0))}
+
+
+def kpi_scope(rows, data, emp_id=''):
+    # KPI base respects search/date/source/owner; tab and quick chips do not alter their scope.
+    scope = {**data, 'tab': 'scope', 'quick': '', 'progress': ''}
+    return [r for r in rows if matches(r, scope, emp_id)]
 
 
 def paginate(rows, data, page=1, emp_id=''):
-    # KPI base respects search/date/source/owner; tab and quick chips do not alter their scope.
-    scope = {**data, 'tab': 'scope', 'quick': ''}
-    base = [r for r in rows if matches(r, scope, emp_id)]
-    selected = sorted_rows([r for r in base if matches(r, data, emp_id)], data.get('sort') or 'newest', data.get('tab'))
+    base = kpi_scope(rows, data, emp_id)
+    sort = data.get('sort') or ('used' if data.get('tab') == 'applied' else 'newest')
+    selected = sorted_rows([r for r in base if matches(r, data, emp_id)], sort, data.get('tab'))
     pager = Paginator(selected, 30).get_page(page)
     return {'rows': list(pager), 'stats': summarize(selected), 'kpis': summarize(base), 'pager': pager,
             'tab_counts': Counter(r['fulfilment'] for r in base), 'filtered_rows': selected}

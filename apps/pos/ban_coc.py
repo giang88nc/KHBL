@@ -29,7 +29,8 @@ TOI_DA = 20                       # một khách hiếm khi có nhiều hơn th�
 def _sql_cho():
     cho = ",".join("?" * len(TRANG_THAI_CHO))
     return (
-        "SELECT d.TrnID, d.BillCode, d.TrnDate, d.TienCoc, d.CashPay, d.CardPay, d.Status, d.Description, "
+        f"SELECT TOP {TOI_DA} d.TrnID, d.BillCode, d.TrnDate, d.TienCoc, d.CashPay, d.CardPay, d.Status, d.Description, "
+        "d.CustID, d.ShopID, d.TrnDateTime_Upd, "
         "(SELECT COUNT(*) FROM TRN_DATCOC_DT t WITH (NOLOCK) WHERE t.TrnID=d.TrnID) AS SoMon "
         "FROM TRN_DATCOC d WITH (NOLOCK) "
         f"WHERE d.CustID=? AND d.Status IN ({cho}) AND ISNULL(d.TienCoc,0) > 0 "
@@ -41,26 +42,21 @@ def _da_huy(target, ids, include_completed=False):
     """Phiếu đã HỦY ĐẶT HÀNG bên trang ĐẶT-CỌC (trạng thái vận hành nằm ở MySQL, không ở PMV)."""
     if not ids:
         return set()
+    states = ['cancelled', 'delivered', 'applied'] if include_completed else ['cancelled']
     return set(DepositOrderState.objects.filter(
-        target=target, trn_id__in=list(ids), fulfilment__in=(['cancelled','delivered','applied'] if include_completed else ['cancelled'])).values_list("trn_id", flat=True))
+        target=target, trn_id__in=list(ids), fulfilment__in=states,
+    ).order_by().values_list("trn_id", flat=True))
 
 
 def phieu_cho(c, cust_id, invoice_id=''):
     """Danh sách phiếu cọc CHỜ ÁP DỤNG của một khách. Trả list dict đã đủ thứ cần hiện lên màn."""
     if not cust_id:
         return []
-    rows = c.query(_sql_cho(), (cust_id, *TRANG_THAI_CHO, invoice_id))[:TOI_DA]
-    huy = _da_huy(c.target, [r["TrnID"] for r in rows])
+    rows = c.query(_sql_cho(), (cust_id, *TRANG_THAI_CHO, invoice_id))
+    huy = _da_huy(c.target, [r["TrnID"] for r in rows], include_completed=True)
+    from . import deposit_application as A
     ra = []
-    for r in rows:
-        if r["TrnID"] in huy:
-            continue
-        from . import deposit_application as A
-        try:
-            A.check(c,[r['TrnID']],cust_id,invoice_id)
-            money_error = ''
-        except ValueError as exc:
-            money_error = str(exc).split(': ',1)[-1]
+    for r, items, money_error in A.for_display(c,[r for r in rows if r['TrnID'] not in huy],cust_id,invoice_id):
         ngay = r.get("TrnDate")
         ra.append({
             "id": r["TrnID"],
@@ -71,23 +67,30 @@ def phieu_cho(c, cust_id, invoice_id=''):
             "tien": M.dec(r.get("TienCoc")),
             "trang_thai": (r.get("Status") or "").strip(),
             "ghi_chu": (r.get("Description") or "").strip()[:120],
-            "san_pham": [],
+            "san_pham": [{'ma': (item['ProductCode'] or '').strip(),
+                          'ten': (item.get('ProductDesc') or '').strip(), 'nguon': item['Mode']} for item in items],
             "money_error": money_error,
         })
-    if ra:
-        from .deposit_orders import item_info
-        theo_id = {p['id']: p for p in ra}
-        placeholders = ','.join('?' for _ in ra)
-        details = c.query(
-            'SELECT TrnID, ProductDesc, Notes FROM TRN_DATCOC_DT WITH (NOLOCK) '
-            f'WHERE TrnID IN ({placeholders}) ORDER BY TrnID, TrnDTID', tuple(theo_id))
-        for row in details:
-            phieu = theo_id.get(row['TrnID'])
-            if phieu is not None:
-                item = item_info(row)
-                phieu['san_pham'].append({'ma': (item['ProductCode'] or '').strip(),
-                                         'ten': (item.get('ProductDesc') or '').strip(), 'nguon': item['Mode']})
     return ra
+
+
+def phieu_cho_trong_yeu_cau(request, c, cust_id, invoice_id=''):
+    """Chỉ dùng cho giao diện. Khi dựng lại cùng popup, đọc danh sách một lần mỗi request.
+
+    Không lưu vào session. Chọn cọc, gắn hóa đơn và thanh toán vẫn phải kiểm
+    tra lại sản phẩm, tiền và tình trạng liên kết trực tiếp tại nguồn.
+    """
+    if request is None:
+        return phieu_cho(c, cust_id, invoice_id)
+    key = (c.target, cust_id, invoice_id)
+    saved = getattr(request, '_khbl_phieu_cho', None)
+    if saved and saved[0] == key:
+        return saved[1]
+    request._khbl_phieu_cho = None
+    rows = phieu_cho(c, cust_id, invoice_id)
+    if all(not p['money_error'] and len(p['san_pham']) == p['so_mon'] for p in rows):
+        request._khbl_phieu_cho = (key, rows)
+    return rows
 
 
 def doi_soat_title(ds, ban):

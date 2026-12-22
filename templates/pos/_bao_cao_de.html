@@ -1,0 +1,11 @@
+{% load pos_extras %}
+<div class="bc-table-caption">Dẻ × Nguồn giao dịch <span>Trọng lượng: chỉ · T.Tiền: đồng</span></div>
+<div class="bc-cuon" role="region" aria-label="Bảng Vàng đổi và Thâu" tabindex="0"><table class="bc-bang bc-sales bc-de">
+<caption class="bc-sr">Vàng đổi, Vàng thâu và Tổng đổi cộng thâu theo dẻ 610, 980, 9999</caption>
+<thead><tr><th rowspan="2" scope="col" class="bc-sales-name">DẺ</th><th colspan="5" scope="colgroup" class="bc-sales-age bc-sales-age--610">VÀNG ĐỔI</th><th colspan="5" scope="colgroup" class="bc-sales-age bc-sales-age--980">VÀNG THÂU</th><th colspan="5" scope="colgroup" class="bc-sales-age bc-sales-sum">TỔNG ĐỔI + THÂU</th></tr>
+<tr>{% include 'pos/_bao_cao_de_head.html' %}{% include 'pos/_bao_cao_de_head.html' %}{% include 'pos/_bao_cao_de_head.html' with sum=True %}</tr></thead>
+<tbody>{% for n in m.dong %}<tr><th scope="row" class="bc-sales-name">{{ n.ten }}</th>{% include 'pos/_bao_cao_de_cells.html' with o=n.doi %}{% include 'pos/_bao_cao_de_cells.html' with o=n.thau %}{% include 'pos/_bao_cao_de_cells.html' with o=n.tong sum=True %}</tr>{% endfor %}</tbody>
+<tfoot><tr><th scope="row" class="bc-sales-name">TỔNG</th>{% include 'pos/_bao_cao_de_cells.html' with o=m.total.doi %}{% include 'pos/_bao_cao_de_cells.html' with o=m.total.thau %}{% include 'pos/_bao_cao_de_cells.html' with o=m.total.tong sum=True %}</tr></tfoot>
+</table></div>
+<div class="bc-sales-note">TL vàng = TL tổng − TL hột − TL hao. D18K → Dẻ 610 · D24K → Dẻ 980 · D9999 + DSJC → Dẻ 9999.
+{% for n in m.ngoai_bang %}<p class="bc-de-extra"><b>{{ n.ten }} (ngoài tổng bảng):</b> Đổi {{ n.doi.vang|floatformat:"3" }} chỉ / {{ n.doi.tien|tien_tran }} ₫ · Thâu {{ n.thau.vang|floatformat:"3" }} chỉ / {{ n.thau.tien|tien_tran }} ₫ · Tổng TL {{ n.tong.tong_tl|floatformat:"3" }}, hột {{ n.tong.hot|floatformat:"3" }}, hao {{ n.tong.hao|floatformat:"3" }}, vàng {{ n.tong.vang|floatformat:"3" }} chỉ / {{ n.tong.tien|tien_tran }} ₫.</p>{% endfor %}</div>

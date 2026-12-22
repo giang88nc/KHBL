@@ -1,0 +1,5 @@
+<div class="cb-chan" id="cb-chan"{% if oob %} hx-swap-oob="true"{% endif %}>{% with so_so=kpi.so_so|default:kpi.so_da %}{% if so_so %}
+  <button type="button" class="cb-kiem-lai" hx-post="{% url 'pos:check_bill_kiem_lai' %}" hx-vals='{"d": "{{ ngay|date:"Y-m-d" }}"}'
+          hx-target="#cb-so-lieu" hx-swap="innerHTML" hx-include="#cb-do,#cb-cd,#cb-xem"
+          hx-confirm="KIỂM LẠI cả ngày {{ ngay|date:'d/m/Y' }}? Toàn bộ {{ so_so }} tờ đã kiểm sẽ bị xóa để quét lại từ đầu.">↺ Kiểm lại cả ngày</button>
+{% endif %}{% endwith %}</div>

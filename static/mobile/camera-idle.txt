@@ -1,0 +1,9 @@
+KIEM TRA CAMERA - TRANG CHI CO VAN BAN
+
+Trang nay khong co JavaScript, video, am thanh, input chup anh hay FaceID.
+Trang nay khong goi camera hoac microphone.
+
+Mo truc tiep bang Safari: dan URL vao thanh dia chi, khong mo bang quet QR.
+Quan sat den xanh va ten ung dung Camera trong Trung tam dieu khien cua iPhone.
+
+Ma kiem tra: KHBL-IDLE-20261011

@@ -1,0 +1,30 @@
+{% include 'pos/_dat_coc_filters.html' %}
+<section class="dc-panel dc-panel--list dc-held-panel">
+  <div class="dc-list-summary">
+    <h2>MẪU ĐANG GIAO THỢ <span>{{ pager.paginator.count|default:0 }}</span></h2>
+    {% if sample_due_count %}<b class="dc-sample-flag is-due">{{ sample_due_count }} cần trả kho</b>{% endif %}
+    <span>KK · {{ as_of|date:"H:i:s" }}</span>
+  </div>
+  <div class="dc-list-scroll"><table class="dc-table dc-held-table">
+    <thead><tr><th>Mã SP / Kho KK</th><th>Hàng mẫu</th><th>Vàng / TL</th><th>Phiếu / Ngày hẹn</th><th>Khách hàng</th><th>Phụ trách</th><th>Tiến độ</th><th>Thao tác</th></tr></thead>
+    <tbody>{% for s in sample_inventory %}
+    <tr{% if s.alert %} class="dc-held-alert"{% endif %}>
+      <td><b class="dc-row-line dc-code">{{ s.code }}</b><small class="dc-row-line"><span class="dc-status dc-inventory--{{ s.status_kk }}">{{ s.status_kk }} · {% if s.status_kk == 'I' %}Trong kho{% elif s.status_kk == 'O' %}Đã xuất{% elif s.status_kk == 'S' %}Đã bán{% else %}Cần kiểm tra{% endif %}</span></small></td>
+      <td><b class="dc-row-line" title="{{ s.name }}">{{ s.name }}</b></td>
+      <td><b class="dc-row-line">{{ s.gold }}</b><small class="dc-row-line">{{ s.weight }} {{ s.unit }}</small></td>
+      <td><button type="button" class="dc-sample-link" hx-get="{% url 'pos:dat_coc_popup' s.id 'view' %}" hx-target="#modal-root">{{ s.id }}</button><small class="dc-row-line">{{ s.promise|date:'d/m/Y'|default:'—' }}</small></td>
+      <td><b class="dc-row-line">{{ s.customer|default:'—' }}</b><small class="dc-row-line">{{ s.phone|default:'' }}</small></td>
+      <td><span class="dc-row-line">{{ s.employee|default:'—' }}</span></td>
+      <td><span class="dc-stock-progress dc-stock-progress--{{ s.stage }}">{{ s.progress }}</span><small class="dc-row-line"><b class="dc-sample-flag{% if s.due %} is-due{% endif %}">{% if s.due %}Cần trả kho{% else %}Giữ mẫu{% endif %}</b></small></td>
+      <td>{% if s.token %}<form hx-post="{% url 'pos:dat_coc_return_sample' s.id %}" hx-target="#modal-root" hx-disabled-elt="find button" hx-confirm="Xác nhận đã nhận lại mẫu {{ s.code }} của phiếu {{ s.id }} và trả vào kho?">
+        {% csrf_token %}<input type="hidden" name="token" value="{{ s.token }}"><input type="hidden" name="uid" value="{{ s.uid }}">
+        <button type="submit" class="dc-btn dc-btn--small" aria-label="Trả kho {{ s.code }}">Trả kho</button>
+      </form>{% else %}—{% endif %}</td>
+    </tr>
+    {% empty %}<tr><td colspan="8" class="dc-empty">Không có mẫu đang giữ phù hợp bộ lọc.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <footer class="dc-pagination"><span>{{ pager.start_index }}–{{ pager.end_index }} / {{ pager.paginator.count }} mẫu</span><div>
+    {% if pager.has_previous %}<button class="dc-btn" data-dc-page="{{ pager.previous_page_number }}">Trước</button>{% endif %}
+    {% if pager.has_next %}<button class="dc-btn" data-dc-page="{{ pager.next_page_number }}">Sau</button>{% endif %}
+  </div></footer>
+</section>

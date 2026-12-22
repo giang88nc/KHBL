@@ -1,0 +1,10 @@
+{% load pos_extras l10n %}
+<div class="dc-stat-title dc-actual-title"><h3>KỲ TRƯỚC TT</h3><span>{{ previous_actual_day|date:"d/m/Y" }}</span></div>
+{% if cards_error %}<div class="cb-tin cb-tin--loi" role="alert">{{ cards_error }}</div>{% endif %}
+<div class="dc-actual-cards dc-actual-cards--previous" aria-label="Thực tế kỳ trước">{% for c in previous_actual_cards %}<div class="dc-actual-card"><span>{{ c.label }}</span><strong>{% if c.value is None %}—{% else %}{{ c.value|tien_tran }}{% endif %}</strong></div>{% endfor %}</div>
+<div class="dc-stat-title dc-actual-title"><h3>KỲ NÀY TT</h3></div>
+<div class="dc-actual-cards" aria-label="Nhập thực tế kỳ này" data-dc-actual-cards data-dc-card-bank="{% if card_bank is not None %}{{ card_bank|unlocalize }}{% endif %}" data-dc-card-legacy="{{ card_cash_legacy }}">
+{% for c in current_actual_cards %}<div class="dc-actual-card" data-dc-row><label for="dc-{{ c.key }}">{{ c.label }}</label><div class="dc-input"><input type="hidden" name="{{ c.key }}" value="{{ c.actual }}" data-dc-raw="{{ c.key }}"><input type="text" id="dc-{{ c.key }}" value="{{ c.actual }}" placeholder="Nhập số tiền" aria-label="{{ c.label }} kỳ này" inputmode="numeric" data-dc-key="{{ c.key }}" data-dc-places="0" data-dc-card-cash></div></div>{% endfor %}
+<div class="dc-actual-card"><label for="dc-card-bank">Chuyển khoản</label><div class="dc-input"><input type="text" id="dc-card-bank" readonly aria-readonly="true" value="{% if card_bank is not None %}{{ card_bank|tien_tran }}{% endif %}" placeholder="—" aria-label="Chuyển khoản kỳ này"></div></div>
+<div class="dc-actual-card"><label for="dc-card-total">TỔNG TIỀN</label><div class="dc-input"><input type="text" id="dc-card-total" readonly aria-readonly="true" value="{% if card_total is not None %}{{ card_total|tien_tran }}{% endif %}" placeholder="—" data-dc-card-total aria-label="Tổng tiền kỳ này"></div></div>
+</div>

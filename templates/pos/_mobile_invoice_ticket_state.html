@@ -1,0 +1,5 @@
+{% load pos_extras %}
+<div id="invoice-state-{{ row.pk }}"{% if invoice_oob %} hx-swap-oob="outerHTML"{% endif %}>
+<div class="qr-ticket__trakhach" style="text-align:right;font-size:12px;margin-top:3px;color:{% if row.is_deleted or row.customer_change > 0 %}#b42318{% elif row.customer_received_exact or row.qr_paid %}#218449{% else %}#b45309{% endif %}">{% if row.is_deleted %}Hóa đơn đã xóa{% elif row.doi_ngang %}Đổi ngang · không thu tiền{% elif row.customer_change > 0 %}Tiền trả khách: {{ row.customer_change|tien_tran }}đ{% elif row.qr_paid or row.customer_received_exact %}Đã nhận đủ{% else %}Chưa xác nhận{% endif %}</div>
+{% if row.order_metadata %}<small style="display:block;text-align:right;font-size:11px;color:#536c5d">{% if row.order_metadata.channel == 'online' %}Online · {{ row.order_metadata.social }}{% else %}Tại tiệm{% endif %}{% if row.order_metadata.wedding %} · Đơn cưới{% endif %}{% if row.order_metadata.customer_hold %} · Khách gửi{% endif %}</small>{% endif %}
+</div>

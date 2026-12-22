@@ -133,3 +133,42 @@ class WorkspaceTests(SimpleTestCase):
         other = MagicMock(target='kk'); other.query.side_effect = [[],[],[],[]]
         self.assertEqual(W.read_snapshot(other)['headers'],[])
         cache.clear()
+
+
+class AppliedProgressFilterTests(SimpleTestCase):
+    rows=WorkspaceTests.rows
+    appointment_row=WorkspaceTests.appointment_row
+    def test_applied_tab_requires_current_application(self):
+        row=self.appointment_row(dt.date(2026,10,20),state='applied')
+        row['application_applied']=True
+        self.assertTrue(W.matches(row,{'tab':'applied'}))
+        row['application_applied']=False
+        self.assertTrue(W.matches(row,{'tab':'applied'}))
+        row['fulfilment']='ready'
+        self.assertFalse(W.matches(row,{'tab':'applied'}))
+        row.update(source_status='C',application_links=[{'Status':'C'}],application_applied=True)
+        self.assertTrue(W.matches(row,{'tab':'applied'}))
+    def test_progress_normalizes_legacy_and_is_in_tab_scope(self):
+        for state,selected in [('waiting','new'),('new','new'),('crafting','crafting'),('applied','delivered')]:
+            row=self.appointment_row(dt.date(2026,10,20),state=state)
+            self.assertTrue(W.matches(row,{'tab':'scope','progress':selected}))
+            self.assertFalse(W.matches(row,{'tab':'scope','progress':'cancelled'}))
+        row=self.appointment_row(dt.date(2026,10,20),state='ready')
+        self.assertFalse(W.matches(row,{'tab':'ordering','progress':'ready'}))
+    def test_applied_appointment_range_and_tab_order(self):
+        from apps.pos.deposit_orders import TABS
+        keys=[k for k,v in TABS]
+        self.assertEqual(keys.index('applied')+1,keys.index('notifications'))
+        row=self.appointment_row(dt.date(2026,10,20),state='applied');row['application_applied']=True
+        self.assertTrue(W.matches(row,{'tab':'applied','start':dt.date(2026,10,20),'end':dt.date(2026,10,20)}))
+        self.assertFalse(W.matches(row,{'tab':'applied','end':dt.date(2026,10,19)}))
+
+
+class AppliedOrderingTests(SimpleTestCase):
+    def test_applied_tab_orders_usage_before_creation_and_unknown_last(self):
+        rows=[{'TrnID':'old','TrnDate':'2026-09-01','used_at':timezone.make_aware(dt.datetime(2026,10,19,15))},
+              {'TrnID':'new','TrnDate':'2026-10-19','used_at':timezone.make_aware(dt.datetime(2026,10,18,15))},
+              {'TrnID':'unknown','TrnDate':'2026-10-20','used_at':None}]
+        self.assertEqual([r['TrnID'] for r in W.sorted_rows(rows,'used','applied')],['old','new','unknown'])
+        self.assertEqual([r['TrnID'] for r in W.sorted_rows(rows,'newest','applied')],['unknown','new','old'])
+        self.assertEqual([r['TrnID'] for r in W.sorted_rows(rows,'newest','all')],['unknown','new','old'])

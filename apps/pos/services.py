@@ -260,13 +260,36 @@ def ton_theo_quay():
 
 # ─────────────────────────── KHÁCH HÀNG ───────────────────────────
 
-def tim_khach(q="", limit=25):
+def tim_khach(q="", limit=25, *, suggestions=False):
     """Tra khách theo SĐT (gõ 3-4 số cuối) · tên · CCCD · mã KH. Không dùng proc
     I_CUSTOMER_Lst (tên khách có dấu nháy đơn làm vỡ câu SQL động bên trong proc)."""
     q = (q or "").strip()
     if not q:
         return []
-    condition, params = P.search(q)
+    condition, params = P.search(q, suggestions=suggestions)
+    if suggestions:
+        # Màn bán chỉ gợi ý hồ sơ. Khi chọn vẫn đọc lại đầy đủ theo CustID
+        # (kể cả điểm) bằng khach_theo_id, không dùng dữ liệu trên trình duyệt.
+        from .customer_search import candidates
+        pmv = client("tim_khach")
+        select = (
+            f"SELECT TOP {int(limit)} c.CustID, c.CustName, c.Phone, c.GhiChu2, c.GhiChu3, c.Address, c.CMND "
+            "FROM I_CUSTOMER c WITH (NOLOCK) "
+            "WHERE c.Active = '1' AND c.CustID <> ? AND ")
+        order = " ORDER BY c.LastTradingDate DESC, c.CustName"
+        ids = candidates(pmv, q, limit)
+        if ids:
+            # Chỉ số duy nhất dùng nhánh này. Số trùng hoặc không rõ đi TOP 1
+            # toàn bảng như cũ. Không trả dữ liệu từ chỉ mục cho trình duyệt.
+            number = P.phone_key(q)
+            check, values = ((P.exact_sql("c"), (number,) * 3) if P.valid(number)
+                             else (condition, params))
+            marks = ",".join(["CONVERT(varchar(15),?)"] * len(ids))
+            rows = pmv.query(select + f"c.CustID IN ({marks}) AND " + check + order,
+                             (WALK_IN, *ids, *values))
+            if len(rows) == len(ids):
+                return rows
+        return pmv.query(select + condition + order, (WALK_IN,) + params)
     return client("tim_khach").query(
         f"SELECT TOP {int(limit)} c.CustID, c.CustCode, c.CustName, c.Phone, c.GhiChu2, c.GhiChu3, c.Address, c.CMND, "
         "c.LastTradingDate, ISNULL(d.DiemDoiQua,0) AS Diem "
@@ -563,7 +586,7 @@ def hoa_don_loc(d1, d2, *, loai="", emp_id="", khach="", trang_thai="", limit=50
         ISNULL(b.Discount,0) AS TienBot, ISNULL(b.TienCoc,0) AS TienCoc,
         ISNULL(c.CustName,'') AS CustName, ISNULL(c.Phone,'') AS Phone, ISNULL(c.CMND,'') AS CMND,
         ISNULL(e.EmpID,'') AS EmpID, ISNULL(e.EmpName,'') AS EmpName, b.CreatedDate,
-        ISNULL(b.CardPay,0) AS CardPay, '' AS GoldCode, '' AS GoldDesc
+        ISNULL(b.CardPay,0) AS CardPay, '' AS GoldCode, '' AS GoldDesc, ISNULL(b.CashPay,0) AS CashPay
       FROM TRN_RT_BUYSELL b WITH (NOLOCK)
       LEFT JOIN I_CUSTOMER c WITH (NOLOCK) ON c.CustID = b.CustID
       LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID = b.EmpID
@@ -572,23 +595,34 @@ def hoa_don_loc(d1, d2, *, loai="", emp_id="", khach="", trang_thai="", limit=50
       SELECT 'THAU', t.TrnID, t.BillCode, t.TrnDate, t.TrnTime, t.Status, t.IsDel,
         0, t.TotalAmount, t.TotalAmount, 0, 0, 0, 0, ISNULL(c.CustName,''), ISNULL(c.Phone,''), ISNULL(c.CMND,''),
         ISNULL(e.EmpID,''), ISNULL(e.EmpName,''), t.CreatedDate,
-        ISNULL(t.CardPay,0), t.GoldCode, ISNULL(g.GoldDesc,'')
+        ISNULL(t.CardPay,0), t.GoldCode, ISNULL(g.GoldDesc,''), ISNULL(t.CashPay,0)
       FROM TRN_RT_BUYGOLD t WITH (NOLOCK)
       LEFT JOIN I_CUSTOMER c WITH (NOLOCK) ON c.CustID = t.CustID
       LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID = t.EmpID
       LEFT JOIN I_GOLD g WITH (NOLOCK) ON g.GoldCode = t.GoldCode
       WHERE t.TrnDate >= CAST(? AS datetime) AND t.TrnDate < DATEADD(day,1,CAST(? AS datetime))
+      UNION ALL
+      SELECT 'DAT', d.TrnID, d.TrnID, d.TrnDate, d.TrnTime, d.Status,
+        CASE WHEN d.Status='D' THEN '1' ELSE '0' END,
+        0, 0, ISNULL(d.TienCoc,0), 0, 0, 0, 0,
+        ISNULL(c.CustName,''), ISNULL(c.Phone,''), ISNULL(c.CMND,''),
+        ISNULL(e.EmpID,''), ISNULL(e.EmpName,''), d.TrnDateTime_Upd,
+        ISNULL(d.CardPay,0), '', '', ISNULL(d.CashPay,0)
+      FROM TRN_DATCOC d WITH (NOLOCK)
+      LEFT JOIN I_CUSTOMER c WITH (NOLOCK) ON c.CustID=d.CustID
+      LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID=d.EmpID
+      WHERE d.TrnDate >= CAST(? AS datetime) AND d.TrnDate < DATEADD(day,1,CAST(? AS datetime))
     ) x
     WHERE (? = '' OR x.loai = ?) AND (? = '' OR x.EmpID = ?)
       AND (? = '' OR x.CustName LIKE ? OR x.Phone LIKE ? OR x.CMND LIKE ?)
     ORDER BY x.TrnDate DESC, x.TrnTime DESC, x.CreatedDate DESC"""
-    rows = c.query(sql, (d1, d2, d1, d2, loai, loai, emp_id, emp_id,
+    rows = c.query(sql, (d1, d2, d1, d2, d1, d2, loai, loai, emp_id, emp_id,
                          key, f"%{key}%", f"%{key}%", f"%{key}%"))
     if trang_thai:
         def dung(r):
             if trang_thai == "HUY":
                 return str(r.get("IsDel")) != "0"
-            return str(r.get("IsDel")) == "0" and str(r.get("Status")) == trang_thai
+            return str(r.get("IsDel")) == "0" and (str(r.get("Status")) == trang_thai or (r.get("loai") == "DAT" and trang_thai == "C" and r.get("Status") in ("P", "R")))
         rows = [r for r in rows if dung(r)]
     return rows, live
 
@@ -699,6 +733,18 @@ def _tong_quan(c, ngay_iso, so_ngay=7):
         "FROM T_PRODUCT WITH (NOLOCK) "
         "WHERE Status = 'I' AND GoldCode = 'N9999' AND ProductCode LIKE '9N%'")[0]
     nhan_9999_tong["chi"] = M.weight_chi(nhan_9999_tong.get("tl"), "L")
+    # Same product-code rule as la_sjc(): 2S… / 9S… may carry N9999,
+    # so GoldCode alone cannot identify SJC bars.
+    sjc=c.query(
+        "SELECT TotalWeight AS weight,COUNT(*) AS sl,SUM(ISNULL(TotalWeight,0)) AS total "
+        "FROM T_PRODUCT WITH (NOLOCK) WHERE Status='I' AND ProductCode LIKE '[29]S%' "
+        "GROUP BY TotalWeight ORDER BY TotalWeight ASC")
+    for item in sjc:
+        item['name']='SJC '+M.vn_so(M.dec(item['weight'])/M.dec(100),1)+' chỉ'
+        item['weight_chi']=M.weight_chi(item['weight'],'L')
+        item['total_chi']=M.weight_chi(item['total'],'L')
+    sjc_tong={'sl':sum(int(r['sl'] or 0) for r in sjc),
+              'chi':M.weight_chi(sum((M.dec(r['total']) for r in sjc),M.D0),'L')}
     khach_moi = c.query(
         "SELECT COUNT(*) AS n FROM I_CUSTOMER WITH (NOLOCK) WHERE DateOfJoining = CAST(? AS datetime)",
         (ngay_iso,))[0]["n"]
@@ -712,6 +758,7 @@ def _tong_quan(c, ngay_iso, so_ngay=7):
           "chuoi": chuoi, "hom_nay": hom_nay, "khach_moi": khach_moi, "ton": ton,
           "thang_ban": M.dec(thang.get("tien")), "thang_so_ban": thang.get("so") or 0,
           "canh_bao": canh_bao, "nhan_9999": nhan_9999, "nhan_9999_tong": nhan_9999_tong,
+          "sjc":sjc,"sjc_tong":sjc_tong,
           "tuan_ban": sum((x["tien_ban"] for x in chuoi), M.D0),
         "tuan_thau": sum((x["tien_thau"] for x in chuoi), M.D0),
         "tuan_so_ban": sum(x["so_ban"] for x in chuoi),
@@ -725,12 +772,26 @@ def tong_ngay(rows):
     ban = [r for r in active if r["loai"] == "BAN"]
     doi = [r for r in active if r["loai"] == "BAN_DOI"]
     thau = [r for r in active if r["loai"] == "THAU"]
+    dat = [r for r in active if r["loai"] == "DAT"]
     tien = lambda ds: sum((M.dec(r["SoTien"]) for r in ds), M.D0)
+    flow = {k:M.D0 for k in ('in_tm','in_ck','out_tm','out_ck')}
+    for r in active:
+        # Chỉ tiền đã thu/chi; nháp không phải dòng tiền. Cọc áp lên HĐ đã trừ PayAmount.
+        if r.get('Status') not in ('C','P','R'): continue
+        amount=M.dec(r.get('SoTien'))
+        direction='out' if r['loai']=='THAU' or amount<0 else 'in'
+        bank=abs(M.dec(r.get('CardPay')))
+        cash=abs(M.dec(r.get('CashPay'))) if r.get('CashPay') is not None else max(abs(amount)-bank,M.D0)
+        flow[direction+'_tm']+=cash
+        flow[direction+'_ck']+=bank
     return {
         "so_tong": len(active), "tien_tong": tien(active),
         "so_ban": len(ban), "tien_ban": tien(ban), "so_doi": len(doi), "tien_doi": tien(doi),
         "so_thau": len(thau), "tien_thau": tien(thau),
+        "so_dat": len(dat), "tien_dat": tien(dat), **flow,
+        "in_total":flow['in_tm']+flow['in_ck'], "out_total":flow['out_tm']+flow['out_ck'],
     }
+
 
 
 def thong_tin_tiem():

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from django.utils import timezone
 
 ORDER_STATES = {'W': 'Đang chờ', 'R': 'Hàng sẵn sàng', 'C': 'Đã giao khách', 'D': 'Đã hủy', 'P': 'Đã thanh toán'}
-TABS = [('all', 'DANH SÁCH'), ('new', 'Phiếu mới'), ('ordering', 'Đang đặt'), ('ready', 'Hàng sẵn sàng'), ('notifications','THÔNG BÁO')]
+TABS = [('all', 'DANH SÁCH'), ('new', 'Phiếu mới'), ('ordering', 'Đang đặt'), ('ready', 'Hàng sẵn sàng'), ('stock','Mã có sẵn'), ('samples','Đang giữ mẫu'), ('applied','Đã áp dụng'), ('notifications','THÔNG BÁO')]
 TAB_STATUS = {'all': '', 'ready': 'R', 'delivered': 'C', 'pending': 'X'}
 
 
@@ -37,6 +37,21 @@ def item_info(row):
     ordered=re.match(r'^MA_DAT:([^|]+)\s*\|\s*(.*)$',note,re.S) if not code else None
     if ordered: code,note=ordered[1].strip(),ordered[2]
     return {**row, 'Mode': mode, 'ProductCode': code, 'Notes': note}
+
+
+ORDER_KINDS = {'stock':'Hàng sẵn','ordering':'Đặt hàng','crafting':'Thợ làm'}
+
+
+def order_kind(items, progress='', previous='', *, requirements_enabled=False):
+    """Một món đặt là phiếu đặt; nguồn công việc giữ qua bước sẵn sàng/hoàn thành."""
+    active=[item_info(i) for i in items if i and not i.get('DELETE')]
+    if not requirements_enabled and active and all(i.get('Mode')=='stock' for i in active):return 'stock'
+    if progress in ('ordering','crafting'):return progress
+    return previous if previous in ('ordering','crafting') else 'ordering'
+
+
+def initial_progress(items, selected, *, requirements_enabled=False):
+    return 'ready' if selected not in ('delivered','applied','cancel_keep','cancel_refund') and order_kind(items,requirements_enabled=requirements_enabled)=='stock' else selected
 
 
 def product_description(row):

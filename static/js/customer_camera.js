@@ -11,11 +11,12 @@
   let cardSource=null,cardTicket=0,cardRequest=null;
   const edges=[...dialog.querySelectorAll('[data-crop-edge]')];
   let stream=null, session=0, photo=null, original=null, cropping=false, busy=false, drag=null;
+  const cameraSession=window.KHBLCameraSession?.create({owner:dialog,active:()=>dialog.open,onStop:close});
   let rectangle={L:0,T:0,R:1,B:1};
   const downloads=new Set();
 
   function tell(text,error=false){message.textContent=text;message.classList.toggle('is-error',error);}
-  function stop(){if(stream) stream.getTracks().forEach(track=>track.stop());stream=null;video.srcObject=null;}
+  function stop(){cameraSession?.stop();if(stream) stream.getTracks().forEach(track=>track.stop());stream=null;video.srcObject?.getTracks?.().forEach(track=>track.stop());video.pause();video.srcObject=null;}
   function state(){
     video.hidden=!!photo;preview.hidden=!photo;
     capture.hidden=!!photo;retake.hidden=!photo && !message.classList.contains('is-error');
@@ -120,15 +121,17 @@
     stop();tell(texts[error?.name] || 'Không mở được camera. Bấm Chụp lại để thử lại.',true);state();capture.disabled=true;
   }
   async function openStream(){
+    if(!dialog.open||document.hidden)return;
     const ticket=++session;
     stop();photo=null;original=null;cropping=false;busy=false;drag=null;
     tell('Đang mở camera…');state();capture.disabled=true;device.disabled=true;
     if(!navigator.mediaDevices?.getUserMedia){cameraError({name:'NotSupportedError'});return;}
     try{
-      const opened=await navigator.mediaDevices.getUserMedia({audio:false,video:{
+      const constraints={audio:false,video:{
         ...(device.value?{deviceId:{exact:device.value}}:{facingMode:{ideal:'environment'}}),
-        width:{ideal:1920},height:{ideal:1080}}});
-      if(ticket!==session || !dialog.open){opened.getTracks().forEach(track=>track.stop());return;}
+        width:{ideal:1920},height:{ideal:1080}}};
+      const opened=await (cameraSession?cameraSession.request(constraints):navigator.mediaDevices.getUserMedia(constraints));
+      if(ticket!==session || !dialog.open || document.hidden){opened.getTracks().forEach(track=>track.stop());return;}
       stream=opened;video.srcObject=opened;await video.play();
       if(ticket!==session || !dialog.open) return;
       capture.disabled=false;tell('Đặt hình ngay ngắn trong khung rồi bấm Chụp.');
@@ -214,5 +217,6 @@
       tell('Đã tạo tệp tải xuống. Kiểm tra mục Tải xuống của trình duyệt.');
     },'image/jpeg',.94);
   });
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)close();});
   window.addEventListener('pagehide',()=>{close();downloads.forEach(url=>URL.revokeObjectURL(url));downloads.clear();});
 })();

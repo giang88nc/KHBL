@@ -1,0 +1,9 @@
+<div class="mo-pickup-photo" data-pickup-photo>
+  <small>Ảnh chứng từ giao nhận <b>*</b></small>
+  <div class="mo-pickup-photo-preview"><img data-pickup-preview {% if row.pickup_image %}src="{% url 'pos:mobile_online_pickup_image' row.pk %}"{% else %}hidden{% endif %} alt="Ảnh giao nhận"><span data-pickup-empty {% if row.pickup_image %}hidden{% endif %}>Chụp hoặc chọn ảnh giao nhận</span></div>
+  <input type="hidden" name="pickup_image_keep" value="{% if row.pickup_image %}1{% else %}0{% endif %}">
+  <input type="file" name="pickup_image" accept="image/*" data-pickup-file hidden>
+  <input type="file" accept="image/*" capture="environment" data-pickup-native hidden>
+  <div class="mo-pickup-photo-tools"><button type="button" data-pickup-camera title="Chụp ảnh" aria-label="Chụp ảnh giao nhận">📷</button><button type="button" data-pickup-gallery title="Chọn ảnh" aria-label="Chọn ảnh trong điện thoại">📁</button><button type="button" data-pickup-clear title="Xóa ảnh đang chọn" aria-label="Xóa ảnh đang chọn">X</button></div>
+  <small data-pickup-photo-error role="alert"></small>
+</div>

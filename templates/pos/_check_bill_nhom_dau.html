@@ -1,0 +1,3 @@
+{% load pos_extras %}<h2 id="cb-nhom-{{ g.css }}-h"{% if oob %} hx-swap-oob="true"{% endif %}>{{ g.nhan }} <span class="cb-dem">{{ g.so }}</span>
+      <small>{{ g.tong|tien_tran }} ₫{% if g.ma == 'TMCK' %} · TM {{ g.tm|tien_tran }} · CK {{ g.ck|tien_tran }}{% endif %}</small>{% if g.so > so_dong %}
+      <button type="button" class="cb-xem-tat" hx-get="{% url 'pos:check_bill' %}?d={{ ngay|date:'Y-m-d' }}&amp;nhom={{ g.css }}&amp;tat_ca={{ g.tat_ca|yesno:'0,1' }}" hx-target="#cb-nhom-{{ g.css }}" hx-swap="outerHTML">{% if g.tat_ca %}Thu gọn · {{ so_dong }} tờ mới nhất{% else %}Xem tất cả {{ g.so }} tờ{% endif %}</button>{% endif %}</h2>

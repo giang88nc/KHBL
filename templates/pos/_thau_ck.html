@@ -4,7 +4,7 @@ THÔNG TIN CHUYỂN KHOẢN — 5 ô ảnh, LUỒNG GĐ chốt 09/09/2026:
 · Hình 1 · Hình 2 · QR THEO NHÓM ĐƠN (thau_nhom.anh_*);
 · Chụp / chọn / ✂ chỉ tạo ẢNH CHỜ (thau_anh_tam theo phiên, nhãn "· chờ") đè lên hiển thị; bấm THANH TOÁN mới ghi:
   Hình/QR → nhóm đơn, CCCD → hồ sơ khách (máy KK) + file media/cccd/ trên máy chủ; nút LƯU trong popup Tạo QR ghi thẳng nhóm;
-· Đơn KHÓA → chỉ disable nút (fieldset disabled), KHÔNG tô màu; × chỉ có ở ảnh chờ.
+· Đơn KHÓA → chỉ disable thao tác ảnh (fieldset disabled), KHÔNG tô màu.
 Camera dùng lại dialog #kh-camera + bindAnh của khbl.js (cần .kh-anh trong CÙNG form).
 {% endcomment %}
 <section class="pg-box pg-box--ck">
@@ -27,7 +27,6 @@ Camera dùng lại dialog #kh-camera + bindAnh của khbl.js (cần .kh-anh tron
         <div class="kh-anh__actions pg-ck__actions">
           <button class="pg-ck__ico" type="button" data-chup title="Chụp {{ a.label|lower }}" {% if phieu_chot or a.khoa %}disabled{% endif %}>📷</button>
           <label class="pg-ck__ico{% if phieu_chot or a.khoa %} pg-ck__ico--off{% endif %}" title="Chọn tệp {{ a.label|lower }}">📁<input type="file" name="anh_{{ a.slot }}" accept="image/*" data-photo-input hidden {% if phieu_chot or a.khoa %}disabled{% endif %}></label>
-          {% if a.tam %}<button class="pg-ck__ico pg-ck__ico--x" type="button" title="Bỏ ảnh chờ" {% if phieu_chot %}disabled{% else %}hx-post="{% url 'pos:thau_anh_xoa' %}" hx-vals='{"slot": "{{ a.slot }}"}' hx-swap="none"{% endif %}>×</button>{% endif %}
           {% if a.slot == "cccd1" or a.slot == "cccd2" %}<button class="pg-ck__ico pg-ck__ico--cat" type="button" {% if not a.co or phieu_chot %}disabled{% endif %}
                   title="✂ Tách thẻ: OpenCV tự tìm thẻ trong ảnh → cắt, nắn phối cảnh, khổ chuẩn 1170×738, kéo xoay bằng con trỏ — xem trước rồi LƯU (thành ảnh chờ)"
                   hx-get="{% url 'pos:thau_anh_cat' %}?slot={{ a.slot }}" hx-target="#modal-root" hx-swap="innerHTML"

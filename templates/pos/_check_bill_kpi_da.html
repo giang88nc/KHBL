@@ -1,0 +1,12 @@
+{% load pos_extras %}{# 2 thẻ phụ thuộc việc quét — đường quét (Đợt 2) vẽ lại riêng 2 thẻ này bằng OOB #}
+<div class="cb-kpi__o cb-kpi__o--tien-do" id="cb-kpi-da"{% if oob %} hx-swap-oob="true"{% endif %}>
+    <span>ĐÃ KIỂM</span>
+    <b>{{ kpi.so_da }}<small> / {{ kpi.so_kk }} HĐ</small></b>
+    <div class="cb-thanh" role="progressbar" aria-valuenow="{{ kpi.phan_tram }}" aria-valuemin="0" aria-valuemax="100">
+      <i style="width:{{ kpi.phan_tram }}%"></i></div>
+    <small>{{ kpi.phan_tram }}% · {% if kpi.so_thieu %}còn {{ kpi.so_thieu }} tờ{% else %}đã đủ{% endif %}</small>
+  </div>
+<div class="cb-kpi__o {% if kpi.so_thieu %}cb-kpi__o--thieu{% else %}cb-kpi__o--du{% endif %}" id="cb-kpi-thieu"{% if oob %} hx-swap-oob="true"{% endif %}>
+    <span>CÒN THIẾU</span><b>{{ kpi.so_thieu }}<small> HĐ</small></b>
+    <small>{% if kpi.so_thieu %}{{ kpi.thieu_tien|tien_tran }} ₫ chưa có tờ{% else %}✓ Khớp đủ với máy KK{% endif %}</small>
+  </div>

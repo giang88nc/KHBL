@@ -1,0 +1,13 @@
+{% if sample_inventory %}
+<details class="dc-held-inventory" open>
+  <summary>Giữ mẫu · {{ sample_inventory|length }} <small>Giao thợ · theo dõi riêng khi kiểm kho</small></summary>
+  <div>{% for sample in sample_inventory %}
+    <span class="dc-held-entry">
+      <b class="dc-sample-flag{% if sample.due %} is-due{% endif %}">{% if sample.due %}Cần trả{% else %}Giữ mẫu{% endif %}</b>
+      <strong>{{ sample.code }}</strong> {{ sample.name }}
+      {% if sample.status_kk %}<span class="dc-status dc-inventory--{{ sample.status_kk }}">KK · {{ sample.status_kk }}</span>{% endif %}
+      {% if checking %}{{ sample.id }}{% else %}<button type="button" class="dc-btn dc-btn--small" hx-get="{% url 'pos:dat_coc_popup' sample.id 'view' %}" hx-target="#modal-root">{{ sample.id }}</button>{% endif %}
+    </span>
+  {% endfor %}</div>
+</details>
+{% endif %}

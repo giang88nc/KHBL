@@ -1,4 +1,4 @@
-"""Invoice annotations and customer tender; source of truth stays in KK MSSQL."""
+"""Invoice tender in PMV; mobile order classification in KHBL MySQL from 01/10/2026."""
 import datetime as dt
 import hashlib
 import json
@@ -32,10 +32,11 @@ def attach_change(rows):
                 value='TienTraLai,TienKhachTraThuc' if kind=='gold_bill_retail' else field
                 found=gateway.pmv_read(f"SELECT TrnID,BillCode,CashPay,CardPay,{total_field},{value} FROM {table} WHERE TrnID IN ("+','.join('?' for _ in part)+')',
                     tuple(r.source_id for r in part),target='kk',tag='mobile-invoice-change',audit=False)
-                indexed={(str(r['TrnID']),str(r['BillCode']).strip()):r for r in found}
+                from .mobile_projection import source_matches
+                indexed={str(r['TrnID']).strip():r for r in found}
                 for row in part:
-                    source=indexed.get((row.source_id,row.source_bill_code))
-                    if source is None:continue
+                    source=indexed.get(row.source_id)
+                    if source is None or not source_matches(row,source['TrnID'],source['BillCode']):continue
                     try:
                         data=source if kind=='gold_bill_retail' else document(source.get(field))
                         raw=data.get('TienTraLai')
@@ -58,12 +59,21 @@ def ghi_tien_khach(flow, tender, change):
     """GĐ chốt 23/09/2026: bấm "Xác nhận tiền mặt" là ghi LUÔN vào money_flow — cus_cash (tiền khách đưa) và
     cus_change (tiền thừa trả khách). Trước đây 2 số này chỉ nằm trong source_snapshot['tender'] (JSON) nên
     các bảng khác (CHECK GOLD, báo cáo) phải bóc JSON mới thấy."""
-    MoneyFlow.objects.filter(pk=flow.pk).update(cus_cash=Decimal(str(tender or 0)), cus_change=Decimal(str(change or 0)))
+    from django.utils import timezone as _tz
+    with transaction.atomic():
+        current=MoneyFlow.objects.select_for_update().get(pk=flow.pk)
+        tender=Decimal(str(tender or 0));change=Decimal(str(change or 0))
+        snapshot={**(current.source_snapshot or {}),'tender':{
+            'change':str(change),'exact':bool(tender>0 and tender-change==current.cash_amount),
+            'expected_amount':str(current.expected_amount),'cash_amount':str(current.cash_amount),
+            'at':_tz.now().isoformat()}}
+        MoneyFlow.objects.filter(pk=flow.pk).update(cus_cash=tender,cus_change=change,
+            source_snapshot=snapshot,synced_at=_tz.now())
 
 
 def columns(kind):
     cols=['TrnID','BillCode','CustID','EmpID','Status','CashPay','CardPay',SPECS[kind][1],SPECS[kind][2]]
-    if kind=='gold_bill_retail':cols+=['IsDel','TienKhachTraThuc','TienTraLai']
+    if kind=='gold_bill_retail':cols+=['TrnDate','IsDel','TienKhachTraThuc','TienTraLai']
     return cols
 
 def stamp(row):
@@ -85,13 +95,13 @@ def money(value):
         raise ValueError('Số tiền phải là đồng nguyên, không âm.')
     return n
 
-def state(kind,row):
+def state(kind,row,*,parse_metadata=True):
     if row.get('Status') in ('D','VOID','CANCELLED') or str(row.get('IsDel','0'))!='0':
         raise ValueError('Phiếu đã hủy hoặc xóa; không được sửa.')
     total=Decimal(str(row[SPECS[kind][1]] or 0));bank=Decimal(str(row['CardPay'] or 0))
     if not total.is_finite() or not bank.is_finite() or total<0 or bank<0 or bank>total:
         raise ValueError('Tổng tiền hoặc chuyển khoản nguồn cần được kiểm tra.')
-    data=document(row[SPECS[kind][2]])
+    data=document(row[SPECS[kind][2]]) if parse_metadata else {}
     tender=row.get('TienKhachTraThuc') if kind=='gold_bill_retail' else data.get('TienKhachTraThuc')
     change=row.get('TienTraLai') if kind=='gold_bill_retail' else data.get('TienTraLai')
     return dict(total=total,bank=bank,cash=total-bank,tender=Decimal(str(tender or 0)),
@@ -135,10 +145,14 @@ def changes(kind,row,posted,*,bill_quantity=None):
     return updates
 
 def load(flow):
+    from .mobile_projection import source_matches
     kind=flow.source_type;cols=columns(kind);table=SPECS[kind][0]
-    rows=gateway.pmv_read(f"SELECT {','.join(cols)} FROM {table} WITH (NOLOCK) WHERE BillCode=?",
-        (flow.source_bill_code,),target='kk',tag='mobile-invoice-read',audit=False)
-    if len(rows)!=1 or str(rows[0]['TrnID'])!=flow.source_id:raise ValueError('Không xác định duy nhất phiếu nguồn.')
+    by_id=kind=='gold_bill_deposit'
+    predicate='TrnID=?' if by_id else 'BillCode=?'
+    rows=gateway.pmv_read(f"SELECT {','.join(cols)} FROM {table} WITH (NOLOCK) WHERE {predicate}",
+        (flow.source_id if by_id else flow.source_bill_code,),target='kk',tag='mobile-invoice-read',audit=False,query_timeout=10)
+    if len(rows)!=1 or not source_matches(flow,rows[0]['TrnID'],rows[0]['BillCode']):
+        raise ValueError('Không xác định duy nhất phiếu nguồn.')
     return rows[0]
 
 
@@ -220,11 +234,12 @@ def pawn_save(flow, token, posted):
 @require_http_methods(['GET','POST'])
 def popup(request,pk):
     from .quyen import chan
+    from .mobile_order_area import area_choices
     chan(request,'CHUYEN_KHOAN','can_edit' if request.method=='POST' else 'can_view')
     flow=get_object_or_404(MoneyFlow,pk=pk,direction='IN',is_void=False)
     pawn=flow.source_system=='KHCD' and flow.source_type=='cd_loan_log'
     if not pawn and (flow.source_system!='KHBL' or flow.source_type not in SPECS):raise Http404()
-    ctx={'flow':flow,'retail':not pawn and flow.source_type=='gold_bill_retail','pawn':pawn,
+    ctx={'flow':flow,'party':{'CustName':flow.customer_name,'Phone':'','Address':''},'retail':not pawn and flow.source_type=='gold_bill_retail','pawn':pawn,**area_choices(),
          'invoice_post_url':request.path,
          'type_choices':TYPES,'social_choices':SOCIALS,'can_save':False}
     try:
@@ -234,22 +249,60 @@ def popup(request,pk):
                 token=signing.loads(request.POST.get('version',''),salt='mobile-invoice',max_age=1800)
                 if token.get('flow')!=flow.pk or token.get('user')!=request.user.pk:raise ValueError('Phiên sửa không hợp lệ.')
                 pawn_save(flow,token,request.POST)
-                return render(request,'pos/_mobile_invoice_saved.html')
+                return saved_response(request,flow)
             raw_snapshot=row.get('customer_snapshot') or {}
             try:snapshot=raw_snapshot if isinstance(raw_snapshot,dict) else json.loads(raw_snapshot)
             except (TypeError,ValueError):snapshot={}
+            # 25/09/2026: cột customer_snapshot bên KHCD có phiên lưu chuỗi "null" → json.loads ra None, dòng dựng
+            # party bên dưới nổ AttributeError và popup HĐ chỉ hiện "Chưa đọc/lưu được nguồn PMV", KHÔNG cho lưu.
+            if not isinstance(snapshot,dict):snapshot={}
             tender=(flow.source_snapshot or {}).get('tender') or {}
             entered=cash+Decimal(str(tender.get('change') or 0)) if tender else cash
             ctx.update(total=total,bank=bank,cash=cash,tender=entered,change=entered-cash,can_save=True,
                 version=signing.dumps({'flow':flow.pk,'user':request.user.pk,'stamp':stamp(row)},salt='mobile-invoice'),
                 party={'CustName':snapshot.get('name') or flow.customer_name,'Phone':row.get('phone') or '',
+                       'Address':snapshot.get('address') or '',
                        'EmpName':row.get('employee_id') or '—'})
             return render(request,'pos/_mobile_invoice.html',ctx)
         row=load(flow)
+        local_meta=None
+        if ctx['retail'] and flow.business_date>=dt.date(2026,10,1):
+            from .mobile_online import ensure_metadata
+            local_meta=ensure_metadata(flow.source_id,flow.source_bill_code,sync_details=False)
         if request.method=='POST':
             token=signing.loads(request.POST.get('version',''),salt='mobile-invoice',max_age=1800)
             if token.get('flow')!=flow.pk or token.get('user')!=request.user.pk:raise ValueError('Phiên sửa không hợp lệ.')
-            gateway.pmv_invoice_update(flow.source_type,flow.source_id,flow.source_bill_code,token['stamp'],request.POST)
+            if local_meta:
+                from .mobile_online import apply_order_fields, save_metadata, _actor, can_reverse_pickup
+                from .models import MobileOrderMetadata
+                if token.get('stamp')!=stamp(row):raise ValueError('Hóa đơn vừa thay đổi. Mở lại phiếu.')
+                with transaction.atomic():
+                    meta=MobileOrderMetadata.objects.select_for_update().filter(pk=local_meta.pk).first()
+                    if token.get('metadata_at')!=(meta.updated_at.isoformat() if meta else None):
+                        raise ValueError('Thông tin đơn vừa thay đổi. Mở lại phiếu.')
+                    meta=meta or local_meta
+                    clean={'channel':request.POST.get('channel',''), 'social':request.POST.get('social',''),
+                           'customer_hold':request.POST.get('customer_hold',''),
+                           'customer_hold_note':request.POST.get('customer_hold_note',''),
+                           'wedding':request.POST.get('is_wedding',''),
+                           'wedding_date':request.POST.get('wedding',''),
+                           'wedding_note':request.POST.get('wedding_note','')}
+                    clean.update({key:request.POST[key] for key in
+                                  ('address','address2','province_name','ward_name','region_name')
+                                  if key in request.POST})
+                    apply_order_fields(meta,clean,_actor(request),allow_pickup_reverse=can_reverse_pickup(request))
+                    current=money(row.get('TienKhachTraThuc'))
+                    paid=money(request.POST.get('tender','0')) if money(row['PayAmount'])>money(row['CardPay']) else current
+                    save_metadata(meta,sync_details=False)
+                    if paid!=current:
+                        received,change=gateway.pmv_retail_tender_update(flow.source_id,flow.source_bill_code,token['stamp'],paid)
+                        ghi_tien_khach(flow,received,change)
+                    else:
+                        ghi_tien_khach(flow,current,money(row.get('TienTraLai')))
+                return saved_response(request,flow)
+            # The writer still verifies both actual BillCode and TrnID under its lock.
+            bill_code=str(row['BillCode']).strip() if flow.source_type=='gold_bill_deposit' else flow.source_bill_code
+            gateway.pmv_invoice_update(flow.source_type,flow.source_id,bill_code,token['stamp'],request.POST)
             s=state(flow.source_type,row)       # tiền khách đưa / tiền thừa của chính lần xác nhận này
             tien_dua=money(request.POST.get('tender','0')) if s['cash']>0 else Decimal(0)
             ghi_tien_khach(flow,tien_dua,max(Decimal(0),tien_dua-s['cash']) if s['cash']>0 else Decimal(0))
@@ -259,14 +312,20 @@ def popup(request,pk):
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception('Chưa cập nhật tiền thối vào money_flow: %s',flow.source_id)
-            return render(request,'pos/_mobile_invoice_saved.html')
-        ctx.update(state(flow.source_type,row),can_save=True,
-            version=signing.dumps({'flow':flow.pk,'user':request.user.pk,'stamp':stamp(row)},salt='mobile-invoice'))
+            return saved_response(request,flow)
+        ctx.update(state(flow.source_type,row,parse_metadata=not bool(local_meta)),can_save=True,
+            version=signing.dumps({'flow':flow.pk,'user':request.user.pk,'stamp':stamp(row),
+                                   'metadata_at':local_meta.updated_at.isoformat() if local_meta and local_meta.updated_at else None},salt='mobile-invoice'))
+        if local_meta:
+            ctx.update(local_metadata=True,channel=local_meta.channel,social=local_meta.social,
+                       address_record=local_meta,
+                       customer_hold=local_meta.customer_hold,customer_hold_note=local_meta.customer_hold_note,
+                       wedding_selected=local_meta.wedding,wedding=local_meta.wedding_date.isoformat() if local_meta.wedding_date else '',
+                       wedding_note=local_meta.wedding_note)
         names=gateway.pmv_read(
-            'SELECT c.CustName,c.Phone,e.EmpName FROM I_CUSTOMER c WITH (NOLOCK) '
-            'LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID=? WHERE c.CustID=?',(row['EmpID'],row['CustID']),
+            'SELECT CustName,Phone,Address FROM I_CUSTOMER WITH (NOLOCK) WHERE CustID=?',(row['CustID'],),
             target='kk',tag='mobile-invoice-party',audit=False)
-        ctx['party']=names[0] if names else {'CustName':flow.customer_name,'EmpName':row['EmpID']}
+        ctx['party']=names[0] if names else {'CustName':flow.customer_name}
         if ctx['retail']:
             quantities=gateway.pmv_read('SELECT SUM(SL) quantity FROM TRN_RT_BUYSELL_SELL WHERE TrnID=?',
                 (row['TrnID'],),target='kk',tag='invoice-quantity',audit=False)
@@ -277,43 +336,94 @@ def popup(request,pk):
         import logging
         logging.getLogger(__name__).exception('Mobile invoice source unavailable')
         ctx['error']='Chưa đọc/lưu được nguồn PMV. Đóng và mở lại phiếu để kiểm tra trước khi thử lại.'
-    if ctx.get('error'):ctx['can_save']=False
+    if ctx.get('error'):
+        if request.method=='POST':
+            response=render(request,'pos/_mobile_invoice_error.html',ctx)
+            response['HX-Reswap']='none'
+            return response
+        ctx['can_save']=False
     return render(request,'pos/_mobile_invoice.html',ctx)
 
 
 @require_http_methods(['GET','POST'])
 def retail_popup(request):
-    """Popup 📝 trên màn bán: giữ dữ liệu qua lần vendor Upd rồi ghi lúc thanh toán."""
+    """Popup 📝 lưu phân loại vào MySQL ngay cho hóa đơn mọi ngày, kể cả đã chốt."""
     from . import cart
+    from .models import MobileOrderMetadata
     from .quyen import chan
+    from .mobile_order_area import area_choices
     chan(request,'BAN_HANG','can_edit')
     g=cart.get(request);trn=str(g.get('trn_id') or '').strip();bill=str(g.get('bill_code') or '').strip()
-    ctx={'flow':{'source_bill_code':bill,'customer_name':(g.get('cust') or {}).get('name','')},
+    ctx={'flow':{'source_bill_code':bill,'customer_name':(g.get('cust') or {}).get('name','')},**area_choices(),
          'retail':True,'pawn':False,'invoice_title':'Phân loại HĐ & tiền khách',
          'invoice_save_label':'LƯU THÔNG TIN PHIẾU',
          'invoice_post_url':request.path,'type_choices':TYPES,'social_choices':SOCIALS,'can_save':False}
     try:
         if not trn or not bill:raise ValueError('Phiếu chưa được lưu vào PMV. Thêm món hàng rồi thử lại.')
         row=load_retail(trn,bill);quantity=retail_quantity(trn)
+        from .mobile_online import ensure_metadata, apply_order_fields, save_metadata, can_reverse_pickup
+        source_state=state('gold_bill_retail',row,parse_metadata=False)
+        metadata=MobileOrderMetadata.objects.filter(pk=trn).first()
+        if not metadata:
+            metadata=ensure_metadata(trn,bill,allow_older=True,persist=False,sync_details=False)
         if request.method=='POST':
             token=signing.loads(request.POST.get('version',''),salt='retail-invoice',max_age=1800)
             if token.get('trn')!=trn or token.get('bill')!=bill or token.get('user')!=request.user.pk:
                 raise ValueError('Phiên sửa không hợp lệ.')
             if token.get('stamp')!=stamp(row):
                 raise ValueError('Phiếu vừa thay đổi. Đóng và mở lại để kiểm tra; chưa lưu thông tin.')
-            clean,preview=staged_retail(row,request.POST,bill_quantity=quantity)
-            g['invoice_info']=clean;cart.save(request,g)
+            posted=request.POST
+            channel=posted.get('channel');social=posted.get('social','') if channel=='online' else ''
+            if channel not in ('store','online'):raise ValueError('Chọn Tại tiệm hoặc Online.')
+            if channel=='online' and social not in SOCIALS:raise ValueError('Chọn kênh social cho đơn Online.')
+            wedding=posted.get('is_wedding')=='1'
+            wedding_date=posted.get('wedding','') if wedding else ''
+            if wedding_date:
+                try:wedding_date=dt.date.fromisoformat(wedding_date)
+                except ValueError:raise ValueError('Ngày cưới không hợp lệ.')
+            note=str(posted.get('wedding_note',posted.get('note',''))).strip()
+            if len(note)>2000:raise ValueError('Ghi chú tối đa 2.000 ký tự.')
+            with transaction.atomic():
+                clean={'channel':channel,'social':social,'customer_hold':posted.get('customer_hold',''),
+                       'customer_hold_note':posted.get('customer_hold_note',''),
+                       'wedding':'1' if wedding else '','wedding_date':str(wedding_date or ''),
+                       'wedding_note':note}
+                clean.update({key:posted[key] for key in
+                              ('address','address2','province_name','ward_name','region_name')
+                              if key in posted})
+                if not clean.get('address'):clean['address']=metadata.address
+                apply_order_fields(metadata,clean,request.user.get_username(),allow_pickup_reverse=can_reverse_pickup(request))
+                save_metadata(metadata,keep_neutral=True)
+            if channel=='online' or wedding or posted.get('customer_hold')=='1':
+                g['mobile_order_info']={'channel':channel,'social':social,
+                        'customer_hold':posted.get('customer_hold')=='1',
+                        'customer_hold_note':str(posted.get('customer_hold_note','')).strip(),
+                        'wedding':wedding,'wedding_date':wedding_date.isoformat() if wedding_date else '',
+                        'wedding_note':note if wedding else '',
+                        'address':metadata.address if metadata else posted.get('address','').strip(),
+                        'address2':metadata.address2 if metadata else posted.get('address2','').strip(),
+                        'province_name':metadata.province_name if metadata else posted.get('province_name','').strip(),
+                        'ward_name':metadata.ward_name if metadata else posted.get('ward_name','').strip(),
+                        'region_name':metadata.region_name if metadata else posted.get('region_name','').strip()}
+            else:
+                g.pop('mobile_order_info',None)
+            g.pop('invoice_info',None)
+            cart.save(request,g)
             return render(request,'pos/_ban_invoice_saved.html')
-        preview=row
-        if g.get('invoice_info'):
-            _,preview=staged_retail(row,g['invoice_info'],bill_quantity=quantity)
-        ctx.update(state('gold_bill_retail',preview),can_save=True,bill_quantity=quantity,
+        ctx.update(source_state,can_save=True,bill_quantity=quantity,
             version=signing.dumps({'trn':trn,'bill':bill,'user':request.user.pk,'stamp':stamp(row)},salt='retail-invoice'))
+        if metadata:
+            ctx.update(local_metadata=True,channel=metadata.channel if metadata else 'store',
+                address_record=metadata,
+                social=metadata.social if metadata else '',customer_hold=metadata.customer_hold if metadata else False,
+                customer_hold_note=metadata.customer_hold_note if metadata else '',
+                wedding_selected=metadata.wedding if metadata else False,
+                wedding=metadata.wedding_date.isoformat() if metadata and metadata.wedding_date else '',
+                wedding_note=metadata.wedding_note if metadata else '')
         names=gateway.pmv_read(
-            'SELECT c.CustName,c.Phone,e.EmpName FROM I_CUSTOMER c WITH (NOLOCK) '
-            'LEFT JOIN T_EMPLOYEE e WITH (NOLOCK) ON e.EmpID=? WHERE c.CustID=?',(row['EmpID'],row['CustID']),
+            'SELECT CustName,Phone,Address FROM I_CUSTOMER WITH (NOLOCK) WHERE CustID=?',(row['CustID'],),
             target='kk',tag='retail-invoice-party',audit=False)
-        ctx['party']=names[0] if names else {'CustName':ctx['flow']['customer_name'],'EmpName':row['EmpID']}
+        ctx['party']=names[0] if names else {'CustName':ctx['flow']['customer_name']}
     except signing.BadSignature:ctx['error']='Phiên chỉnh sửa hết hạn. Đóng và mở lại phiếu.'
     except ValueError as exc:ctx['error']=str(exc)
     except Exception:
@@ -322,3 +432,16 @@ def retail_popup(request):
         ctx['error']='Chưa đọc được phiếu PMV. Đóng và mở lại để thử lại.'
     if ctx.get('error'):ctx['can_save']=False
     return render(request,'pos/_mobile_invoice.html',ctx)
+
+
+def saved_response(request,flow):
+    from .models import MobileOrderMetadata
+    from .mobile_projection import tender_of
+    from .mobile_receipts import amounts_by_flow
+    flow.refresh_from_db()
+    flow.customer_change,flow.customer_received_exact=tender_of(flow)
+    flow.is_deleted=bool(flow.is_void)
+    flow.doi_ngang=not flow.is_void and flow.expected_amount==0 and bool((flow.source_snapshot or {}).get('doi_ngang'))
+    flow.qr_paid=flow.expected_amount>0 and sum(amounts_by_flow([flow])[flow.pk],Decimal(0))==flow.expected_amount
+    flow.order_metadata=MobileOrderMetadata.objects.filter(pk=flow.source_id).first() if flow.source_system=='KHBL' else None
+    return render(request,'pos/_mobile_invoice_saved.html',{'row':flow})

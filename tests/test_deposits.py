@@ -60,13 +60,14 @@ class DepositValidationTests(TestCase):
         c = MagicMock(target='sandbox')
         c.query.side_effect = [[{'TrnID': 'TRC1', 'Status': 'W', 'TienCoc': 100}],
                               [{'TrnID': 'TRC1', 'ProductDesc': 'Nhẫn', 'Notes': 'SP:A1 | Ni 12'},
-                               {'TrnID': 'TRC1', 'ProductDesc': 'Dây', 'Notes': 'Đặt riêng'}], [], []]
+                               {'TrnID': 'TRC1', 'ProductDesc': 'Dây', 'Notes': 'Đặt riêng'}], [], [],
+                              [{'ProductCode':'A1','Status':'I'}]]
         result = D.listing(c, {'tab': 'all', 'refresh': True}, 1)
         self.assertEqual(result['stats']['amount'], 100)
         self.assertEqual(result['rows'][0]['item_summary'], 'Nhẫn · Dây')
         self.assertEqual(result['rows'][0]['stock_count'], 1)
         self.assertEqual(result['rows'][0]['new_count'], 1)
-        self.assertEqual(c.query.call_count, 4)
+        self.assertEqual(c.query.call_count, 5)
 
     def test_xml_preserves_unicode_and_escapes_and_excludes_deleted(self):
         row = dict(ProductDesc='Nhẫn <A> & B', GoldCode='18K', SL=2, TotalWeight=Decimal('100.2'),
@@ -183,7 +184,7 @@ class DepositViewTests(TestCase):
             self.assertContains(response, 'Ghi chú &lt;script&gt;')
             self.assertNotContains(response, 'Ghi chú <script>')
             response = self.client.get(reverse('pos:dat_coc_popup', args=['TDC001', 'delete']))
-            self.assertContains(response, 'PMV chỉ xóa được phiếu đang Lưu tạm')
+            self.assertContains(response, 'Phiếu đã hoàn thành, chỉ xem')
             self.assertNotContains(response, 'Xác nhận xóa phiếu')
 
     def test_stale_version_and_changed_target_block_delete(self):
@@ -203,13 +204,14 @@ class DepositViewTests(TestCase):
             self.assertTrue(response.context['form'].fields['TienCoc'].widget.attrs['readonly'])
         self.c.call.assert_not_called()
 
-    def test_csv_is_scoped_to_creation_dates_and_escapes_formula(self):
-        snapshot = {'headers':[{**self.h,'CustName':'=HYPERLINK("bad")'}, {**self.h,'TrnID':'OLD','TrnDate':dt.date(2026,1,1)}], 'items':{}, 'as_of':D.timezone.now()}
+    def test_csv_is_scoped_to_promise_dates_and_escapes_formula(self):
+        snapshot = {'headers':[{**self.h,'CustName':'=HYPERLINK("bad")','Description':'HEN:2026-09-23 | x | 0'},
+                              {**self.h,'TrnID':'OLD','Description':'HEN:2026-01-01 | x | 0'}], 'items':{}, 'as_of':D.timezone.now()}
         with patch.object(D.W,'read_snapshot',return_value=snapshot):
             response = self.client.get(reverse('pos:dat_coc_report'), {'export':'csv','start':'2026-09-01'})
             text = response.content.decode('utf-8-sig')
             self.assertIn("'=HYPERLINK",text)
-            self.assertNotIn('2026-01-01',text)
+            self.assertNotIn('OLD',text)
             self.assertIn('Cọc ghi trên phiếu',text)
 
     def test_edit_initial_decimals_fit_form_precision(self):
@@ -272,7 +274,7 @@ class DepositViewTests(TestCase):
             self.assertEqual(written[2][0]['GoldWeight'],Decimal('125'))
             self.assertEqual(written[2][0]['TotalWeight'],Decimal('150'))
             state=DepositOrderState.objects.get(trn_id='TDC001')
-            self.assertEqual(state.payment_plan,{'cash':'1000000','bank':'250000'})
+            self.assertEqual(state.payment_plan,{'order_kind':'ordering','cash':'1000000','bank':'250000','requirements_enabled':False,'requirements_template':'pair','document_type':'order'})
             self.assertEqual(state.quote_amount,Decimal('20200000'))
             self.assertEqual(state.pricing['rates']['18K']['rate'],'8000000')
             # Nút thu cọc tạo một yêu cầu tiền bền, khác với lưu phiếu thông thường.
@@ -288,6 +290,34 @@ class DepositViewTests(TestCase):
             op=DepositMoneyOperation.objects.get(trn_id='TDC002')
             self.assertEqual((op.cash,op.bank,op.amount),(Decimal('1000000'),Decimal('250000'),Decimal('1250000')))
             self.assertEqual(op.active_key,'sandbox:TDC002'); execute.assert_called_once()
+
+    def test_successful_new_stock_receipt_is_automatically_ready(self):
+        from apps.pos.deposit_models import DepositOrderState
+        from apps.pos import deposit_money as F
+        self.c.query.side_effect=lambda sql,*args: [{'EmpID':'NV1','EmpName':'Nhân viên'}] if 'T_EMPLOYEE' in sql else [{'GoldCode':'18K'}] if 'I_GOLD' in sql else []
+        pu=SimpleNamespace(user_id='U1',shop_id='S1',emp_id='NV1',till_id='T1')
+        item={'Mode':'stock','ProductCode':'SP1','ProductDesc':'Nhẫn sẵn','GoldCode':'18K','SL':1,'GoldWeight':1,'TotalWeight':1,'DiamondWeight':0,'TaskPrice':0}
+        with patch.object(D,'pmv_user_for_web_user',return_value=pu):
+            opened=self.client.get(reverse('pos:dat_coc_add'))
+            data={'token':opened.context['token'],'CustID':'KH001','EmpID':'NV1','PromiseDate':'2026-10-20','TienCoc':'1000000','Progress':'new','Description':'',
+                  'items-TOTAL_FORMS':'1','items-INITIAL_FORMS':'0',**{'items-0-'+k:str(v) for k,v in item.items()}}
+            with patch.object(D,'save',return_value='TDC001') as write,patch.object(D,'header',return_value=self.h.copy()),patch.object(D,'lines',return_value=[item]),patch.object(F,'validate_operation'),patch.object(F,'execute',side_effect=lambda op:op):
+                response=self.client.post(reverse('pos:dat_coc_add'),data)
+            self.assertIn('depositSaved',response.headers.get('HX-Trigger',''),response.content.decode())
+            write.assert_called_once()
+        state=DepositOrderState.objects.get(trn_id='TDC001')
+        self.assertEqual(state.fulfilment,'ready')
+        self.assertEqual(state.payment_plan['order_kind'],'stock')
+        self.assertIsNotNone(state.ready_at)
+
+    def test_stock_page_defaults_to_open_progress_and_all_inventory(self):
+        from django.core.paginator import Paginator
+        with patch('apps.pos.deposit_stock.listing',return_value={'stock_rows':[],'stock_count':0,'pager':Paginator([],50).get_page(1),'stock_stats':{'gold':[],'sections':[]}}) as read:
+            response=self.client.get(reverse('pos:dat_coc'),{'tab':'stock'})
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(read.call_args.args[1]['progress'],'open')
+        self.assertEqual(read.call_args.args[1]['inventory'],'')
+        self.assertContains(response,'value="open" selected')
 
     def test_customer_search_parses_scanned_cccd_and_returns_address(self):
         with patch('apps.pos.services.cccd_tu_qr',return_value='000000000001') as parse:

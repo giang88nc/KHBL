@@ -63,16 +63,26 @@ def noi_dung(g):
     return TC.noi_dung_ck(None, g.get("bill_code") or "") if not nd or nd == TC.CK_ND_CHU else nd   # 4 số cuối SỐ HĐ (22/09/2026)
 
 
-def nhom_doi(trn_id):
-    """Nhóm CK mới nhất của hóa đơn bán-đổi (bán lại sau SỬA tạo nhóm mới; nhóm mới nhất là bản đúng)."""
+def nhom_doi(trn_id, *, chi_co_anh=False):
+    """Lấy nhóm mới nhất, kể cả khi cùng phiếu đã được sửa và chốt lại."""
     if not trn_id:
         return None
     from django.db import connection
+    from django.db.models import Q
+    from django.db.models.functions import Length
 
-    qs = ThauNhom.objects.filter(nghiep_vu=DOI).order_by("-pk")
+    # Khóa NULL dành cho nhóm cũ có nhiều mã. JSON gốc quyết định khớp chính xác
+    # (kể cả chữ hoa/thường), chỉ kiểm tra trong các nhóm ứng viên của chỉ mục.
+    qs = ThauNhom.objects.filter(
+        Q(doi_trn_id=trn_id) | Q(doi_trn_id__isnull=True), nghiep_vu=DOI,
+    ).order_by("-pk")
+    if chi_co_anh:
+        qs = qs.only("pk", "trn_ids").annotate(**{
+            "n_" + slot: Length(column) for slot, column in SLOT_COT.items()
+        })
     if connection.vendor == "mysql":
         return qs.filter(trn_ids__contains=[trn_id]).first()
-    # SQLite của bộ kiểm không có lookup JSON contains — lọc trong Python (bảng nhóm đổi nhỏ)
+    # SQLite không hỗ trợ JSON contains.
     return next((n for n in qs if trn_id in (n.trn_ids or [])), None)
 
 
@@ -97,14 +107,16 @@ def kiem_truoc_chot(g):
 #   dòng tiền MoneyFlow (RETAIL, gold_bill_retail) → money_flow_payment.save_instruction tạo MỘT dòng money_flow_payment
 #   (BANK, ready, nội dung = mã hóa đơn bỏ gạch: 26-09-19-000195 → 260919000195) → job 30 giây reconcile_pawn_in
 #   khớp thông báo ngân hàng VÀO rồi ghi CashPay/CardPay lên KK (money_in, GĐ duyệt 17/09/2026).
-def tk_tiem_mac_dinh():
+def tk_tiem_mac_dinh(banks=None):
     """Tài khoản nhận mặc định của form IN: gold_bank đang bật có type 'cty'; không có thì TK mặc định cũ."""
     from . import vietqr as QR
 
-    for b in QR.active_banks():
+    if banks is None:
+        banks = QR.active_banks()
+    for b in banks:
         if "cty" in str(b.get("type") or "").lower():
             return b["id"]
-    return QR.default_bank_id()
+    return QR.default_bank_id(banks)
 
 
 def noi_dung_in(g):
@@ -218,7 +230,7 @@ def bang_chung(g, ra=False):
     trn = g.get("trn_id") or ""
     if not ra:
         flow = _dong_tien_in(g) if trn else None
-        for p in (MoneyFlowBankReceipt.objects.filter(flow=flow).exclude(status="cancelled").order_by("id") if flow else []):
+        for p in (MoneyFlowBankReceipt.objects.filter(flow=flow, direction="IN", status="applied").order_by("id") if flow else []):
             ev = p.evidence or {}
             out.append({"gio": str(ev.get("transaction_time") or timezone.localtime(p.created_at))[11:16],
                         "amount": p.amount, "ref": p.bank_ref or ev.get("ref_code") or "", "tk": p.bank_account,
@@ -240,24 +252,40 @@ def qr_in_tinh_trang(g):
     """Khối CK của form IN: DS QR đã tạo THEO NỘI DUNG CK của hóa đơn (✔ khi đã có tiền khớp) · đã nhận · còn lại."""
     from django.utils import timezone
     from .models import MoneyFlowBankReceipt, MoneyFlowPayment
+    from .pawn_bank_reconcile import same_bank
 
     nd = noi_dung_in(g)
     flow = _dong_tien_in(g) if g.get("trn_id") else None
-    ds = list(MoneyFlowPayment.objects.filter(method="BANK", transfer_content=nd).exclude(status="cancelled")
-              .order_by("-id")[:30]) if nd else []
-    phieu = list(MoneyFlowBankReceipt.objects.filter(flow=flow).exclude(status="cancelled")) if flow else []
-    da_nhan = sum((M.dec(p.amount) for p in phieu if p.status == "applied"), M.D0)
-    con = [(p.bank_account, M.dec(p.amount)) for p in phieu]          # mỗi khoản tiền vào chỉ đánh ✔ cho MỘT QR
-    out = []
-    for q in ds:
-        khop = (q.bank_account, M.dec(q.amount))
-        checked = q.status == MoneyFlowPayment.SUCCESS or khop in con
-        if khop in con:
-            con.remove(khop)
-        out.append({"pk": q.pk, "gio": timezone.localtime(q.created_at).strftime("%H:%M"), "amount": q.amount,
-                    "tk": q.bank_account, "status": q.status, "checked": checked})
+    ds = list(MoneyFlowPayment.objects.filter(flow=flow, method="BANK", transfer_content=nd)
+              .exclude(status="cancelled").order_by("-id")[:30]) if flow and nd else []
+    phieu = list(MoneyFlowBankReceipt.objects.filter(flow=flow, direction="IN",
+                 status__in=["applied", "pending"]).order_by("id")) if flow else []
+    pending = any(p.status == "pending" for p in phieu)
+    applied = [p for p in phieu if p.status == "applied"]
+    da_nhan = sum((p.amount for p in applied), M.D0)
+    used, verified = set(), set()
+    # Xét QR cũ trước để một khoản không được dùng lại cho QR phát sau.
+    for q in reversed(ds):
+        by_account = q.received_account_before is not None
+        baseline = q.received_account_before if by_account else q.received_before
+        before = M.D0
+        for p in applied:
+            bank = (p.evidence or {}).get("bank_name")
+            same_account = p.bank_account == q.bank_account and (not bank or same_bank(bank, q.bank_code))
+            if (same_account and p.amount == q.amount and p.pk not in used
+                    and p.created_at >= q.created_at and before >= baseline):
+                used.add(p.pk)
+                verified.add(q.pk)
+                break
+            if same_account or not by_account:
+                before += p.amount
+        # QR đã xác minh có thể được trả thành nhiều khoản nhỏ.
+        if q.status == MoneyFlowPayment.SUCCESS and before >= baseline + q.amount:
+            verified.add(q.pk)
+    out = [{"pk": q.pk, "gio": timezone.localtime(q.created_at).strftime("%H:%M"), "amount": q.amount,
+            "tk": q.bank_account, "status": q.status, "checked": q.pk in verified} for q in ds]
     tong = M.dec(flow.expected_amount) if flow else M.D0
-    return {"ds": out, "da_nhan": da_nhan, "con_lai": max(M.D0, tong - da_nhan) if flow else None}
+    return {"ds": out, "pending": pending, "da_nhan": da_nhan, "con_lai": max(M.D0, tong - da_nhan) if flow else None}
 
 
 def qr_in_hien(g):
@@ -266,7 +294,7 @@ def qr_in_hien(g):
     from . import money_flow_payment as MFP
 
     flow = _dong_tien_in(g) if g.get("trn_id") else None
-    lenh = (MoneyFlowPayment.objects.filter(flow=flow, method="BANK", status__in=["ready", "success"])
+    lenh = (MoneyFlowPayment.objects.filter(flow=flow, method="BANK", transfer_content=noi_dung_in(g), status__in=["ready", "success"])
             .order_by("-id").first()) if flow else None
     return (lenh, MFP.qr_image(lenh.qr_payload)) if lenh and lenh.qr_payload else (None, "")
 
@@ -279,9 +307,13 @@ def ban_in_qr_xem(request, pk):
     from .models import MoneyFlowPayment
 
     g = cart.get(request)
-    q = MoneyFlowPayment.objects.filter(pk=pk, method="BANK").first()
-    if not q or not q.qr_payload or q.transfer_content != noi_dung_in(g):
+    flow = _dong_tien_in(g) if g.get("trn_id") else None
+    q = (MoneyFlowPayment.objects.filter(pk=pk, flow=flow, method="BANK", transfer_content=noi_dung_in(g))
+         .exclude(status="cancelled").first()) if flow else None
+    if not q or not q.qr_payload:
         return render(request, "pos/_qr_modal.html", {"loi": "QR không thuộc hóa đơn đang mở."})
+    if flow.bank_receipts.filter(direction="IN", status="pending").exists():
+        return render(request, "pos/_qr_modal.html", {"pending": True})
     return render(request, "pos/_qr_modal.html", {
         "qr_img": MFP.qr_image(q.qr_payload), "bank_ten": q.bank_name or q.bank_code, "bank_num": q.bank_account,
         "bank_user": q.bank_owner, "amount": M.dec(q.amount), "info": q.transfer_content,
@@ -315,9 +347,9 @@ def ban_in_qr(request):
     # Sổ IN/OUT chỉ đồng bộ 2 phút/lần → LUÔN chiếu lại đúng hóa đơn này từ gold_bill mới nhất trước khi tạo QR.
     # Sự cố 19/09/2026 20:17: hóa đơn vừa SỬA từ −2.832.000 (tiệm trả, OUT) sang +14.585.000 rồi chốt lại, dòng tiền
     # vẫn là bản OUT cũ → save_instruction đi nhánh CHI, bỏ tài khoản tiệm → "Chưa chọn ngân hàng hợp lệ".
-    gb = GoldBill.objects.filter(trn_id=g.get("trn_id")).first()
+    gb = GoldBill.objects.filter(target="kk", trn_id=g.get("trn_id")).only("target", "trn_id", "trn_date").first()
     if gb and gb.trn_date:
-        MF.sync_gold_bills(gb.trn_date, gb.trn_date, trn_ids=[gb.trn_id])
+        MF.sync_gold_bills(gb.trn_date, gb.trn_date, trn_ids=[gb.trn_id], target=gb.target)
     flow = _dong_tien_in(g)
     if flow is None:
         return V._loi(request, "Chưa có dòng tiền của hóa đơn trên sổ IN/OUT — thử lại sau vài giây")
@@ -408,24 +440,19 @@ def _skey(request):
 
 def anh_o(request, g):
     """Trạng thái 3 ô ảnh cho template: ảnh chờ (phiên) đè ảnh đã ghi của nhóm mới nhất."""
-    from django.db.models.functions import Length
     from django.urls import reverse
     from django.utils import timezone
     from .models import ThauAnhTam
 
     tam = set(ThauAnhTam.objects.filter(session_key=_skey(request), slot__in=SLOT_COT).values_list("slot", flat=True))
-    nhom = nhom_doi(g.get("trn_id")) if g.get("trn_id") else None
-    co = {}
-    if nhom:
-        co = ThauNhom.objects.filter(pk=nhom.pk).annotate(**{"n_" + s: Length(c) for s, c in SLOT_COT.items()}) \
-            .values(*["n_" + s for s in SLOT_COT]).first() or {}
+    nhom = nhom_doi(g.get("trn_id"), chi_co_anh=True)
     v = timezone.localtime().strftime("%H%M%S")
     out = {}
     for s, c, label in BAN_SLOTS:
         d = {"slot": s, "label": label, "tam": s in tam, "src": ""}
         if s in tam:
             d["src"] = f"{reverse('pos:ban_anh')}?slot={s}&v={v}"
-        elif co.get("n_" + s):
+        elif nhom and getattr(nhom, "n_" + s):
             d["src"] = f"{reverse('pos:thau_anh')}?slot={c}&nhom={nhom.pk}&v={v}"
         out[s] = d
     return out
@@ -457,7 +484,7 @@ def ban_anh_len(request):
             return V._loi(request, "Ảnh không hợp lệ: " + str(exc)[:160])
         if s == "bqr":
             try:
-                chuoi = QR.doc_anh(goc) or QR.doc_anh(data)
+                chuoi = str(request.POST.get('camera_qr_text') or '')[:8192].strip() or QR.doc_anh(goc) or QR.doc_anh(data)
             except RuntimeError as exc:
                 return V._loi(request, str(exc))
             if not chuoi:

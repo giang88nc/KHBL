@@ -1,10 +1,52 @@
 {% extends 'partials/modal_shell.html' %}{% load static pos_extras %}
-{% block modal_title %}Chi tiết đặt hàng{% endblock %}
-{% block modal_body %}<link rel="stylesheet" href="{% static 'css/mobile_orders.css' %}?v=2"><div class="mo mo-detail">
+{% block modal_title %}Thông tin phiếu {{ row.BillCode }}{% endblock %}
+{% block modal_body %}
+<link rel="stylesheet" href="{% static 'css/mobile_orders.css' %}?v=20261013.1">
+<link rel="stylesheet" href="{% static 'css/mobile_deposit_orders.css' %}?v=20261013.4">
+<div class="mo mo-detail mo-order-detail">
 {% if error %}<p class="mo-error" role="alert">{{ error }}</p>{% else %}
-<section class="mo-box"><div class="mo-line"><b>{{ row.BillCode }}</b><span class="mo-badge">{{ row.state_label }}</span></div><div class="mo-customer"><h2>{{ row.CustName }}</h2><span>{{ row.Phone }}</span></div><p>NV: {{ row.EmpName|default:'—' }}</p><div class="mo-line"><span>Lập {{ row.TrnDate|date:'d/m/Y' }}</span><span class="{% if row.overdue %}mo-overdue{% endif %}">Hẹn {{ row.promise_date|date:'d/m/Y'|default:'—' }}{% if row.overdue %} · Quá hẹn{% endif %}</span></div></section>
-<section class="mo-box"><h3>Món đặt · {{ items|length }}</h3>{% for item in items %}<div class="mo-item"><strong>{{ item.ProductDesc }}</strong><div class="mo-line"><span>{{ item.GoldCode }} · SL {{ item.SL }} · Ni {{ item.Size|default:'—' }}</span><span>{% if item.Mode == 'stock' %}{{ item.ProductCode }}{% else %}Đặt mới{% endif %}</span></div>{% if item.Notes and item.Notes != item.ProductDesc %}<p>{{ item.Notes }}</p>{% endif %}</div>{% empty %}<p>Chưa có món.</p>{% endfor %}</section>
-<section class="mo-box"><div class="mo-line"><h3>Cọc</h3><strong>{{ row.TienCoc|tien_tran }}đ</strong></div><div class="mo-line"><span>TM {{ row.CashPay|tien_tran }}đ</span><span>CK {{ row.CardPay|tien_tran }}đ</span></div>{% if not row.split_ok %}<p class="mo-error">Lệch phân bổ TM/CK.</p>{% endif %}{% if row.estimate != None %}<div class="mo-line"><span>Tạm tính</span><b>{{ row.estimate|tien_tran }}đ</b></div>{% endif %}</section>
+<section class="mo-box">
+  <div class="mo-line"><b>{{ row.BillCode }}</b><span class="mo-badge mo-progress-{{ row.progress_code }}">{{ row.state_label }}</span></div>
+  <div class="mo-customer"><h2>{{ row.CustName|default:row.CustID }}</h2><span>{{ row.Phone|default:'—' }}</span></div>
+  {% if row.Address %}<p><b>Địa chỉ:</b> {{ row.Address }}</p>{% endif %}
+  {% if row.CMND %}<p><b>CCCD:</b> {{ row.CMND }}</p>{% endif %}
+  <p>{{ row.kind_label }} · NV: {{ row.employee_label|default:'—' }}</p>
+  <div class="mo-line"><span>Lập {{ row.TrnDate|date:'d/m/Y' }}{% if row.TrnTime %} · {{ row.TrnTime }}{% endif %}</span><span class="{% if row.overdue %}mo-overdue{% endif %}">Hẹn {{ row.promise_date|date:'d/m/Y'|default:'—' }}{% if row.overdue %} · Quá hẹn{% endif %}</span></div>
+  {% if row.progress_text %}<p>{{ row.progress_text }}</p>{% endif %}
+  {% if row.ready_at %}<p>Sẵn sàng: {{ row.ready_at|date:'d/m/Y H:i' }}</p>{% endif %}
+  {% if row.delivered_at %}<p>Đã giao: {{ row.delivered_at|date:'d/m/Y H:i' }}</p>{% endif %}
+  {% if row.items_changed %}<p class="mo-error">Chi tiết món đã đổi; cần xác nhận lại tiến độ.</p>{% endif %}
+</section>
+<section class="mo-box mo-order-requirements"><h3>Nội dung yêu cầu</h3><div class="mo-rich-text">{% if requirements_html %}{{ requirements_html|safe }}{% else %}<p class="mo-muted">Chưa có nội dung yêu cầu.</p>{% endif %}</div></section>
+<section class="mo-box"><h3>Mô tả &amp; ghi chú phiếu</h3>
+  {% for note in notes %}<p class="mo-note">{% if note.display_date %}<b>{{ note.display_date|date:'d/m/Y' }}</b> · {% endif %}{{ note.text }}</p>{% empty %}<p class="mo-muted">Chưa có ghi chú phiếu.</p>{% endfor %}
+  {% if work_note %}<div class="mo-order-work-note"><b>Ghi chú xử lý / thợ làm</b><p class="mo-note">{{ work_note }}</p></div>{% endif %}
+</section>
+<section class="mo-box"><h3>Món đặt · {{ row.quantity|floatformat:'-0' }} món / {{ items|length }} dòng</h3>
+  {% if pricing_error %}<p class="mo-error" role="alert">{{ pricing_error }}</p>{% endif %}
+  {% for item in items %}<article class="mo-item">
+    <strong>{{ item.ProductDesc }}</strong>
+    <div class="mo-line"><span>{% if item.ProductCode and item.ProductCode != 'Khách đặt' %}{{ item.ProductCode }}{% else %}Đặt mới{% endif %}</span><span>{{ item.GoldCode|default:'—' }} · SL {{ item.SL }} · Ni {{ item.Size|default:'—' }}</span></div>
+    {% if item.weights_available %}<dl class="mo-item-facts">
+      <div><dt>TL tổng</dt><dd>{% if item.TotalWeight != None %}{{ item.TotalWeight|floatformat:'3' }} {{ item.unit }}{% else %}—{% endif %}</dd></div>
+      <div><dt>TL hột</dt><dd>{% if item.DiamondWeight != None %}{{ item.DiamondWeight|floatformat:'3' }} {{ item.unit }}{% else %}—{% endif %}</dd></div>
+      <div><dt>TL vàng</dt><dd>{% if item.GoldWeight != None %}{{ item.GoldWeight|floatformat:'3' }} {{ item.unit }}{% else %}—{% endif %}</dd></div>
+    </dl>{% else %}<p class="mo-muted">Chưa xác định được đơn vị trọng lượng.</p>{% endif %}
+    <div class="mo-line"><span>Tiền công/món: {% if item.TaskPrice != None %}{{ item.TaskPrice|tien_tran }}đ{% else %}—{% endif %}</span><b>Tạm tính: {% if item.amount != None %}{{ item.amount|tien_tran }}đ{% else %}—{% endif %}</b></div>
+    {% if item.Notes %}<p class="mo-note"><b>Ghi chú món:</b> {{ item.Notes }}</p>{% endif %}
+  </article>{% empty %}<p class="mo-muted">Phiếu không kèm sản phẩm.</p>{% endfor %}
+</section>
+<section class="mo-box">
+  {% if view_totals %}<h3>Tổng theo loại vàng</h3>{% for group in view_totals.groups %}<div class="mo-line"><span>{{ group.code }} · {{ group.weight|floatformat:'3' }} {{ group.unit }}</span><b>{% if group.known %}{{ group.amount|tien_tran }}đ{% else %}—{% endif %}</b></div>{% endfor %}<div class="mo-line"><span>Tiền công &amp; làm tròn</span><b>{{ view_totals.tasks|tien_tran }}đ</b></div>{% endif %}
+  <div class="mo-line"><h3>{% if row.quote_state == 'fixed' %}Đã chốt giá{% else %}Tổng tạm tính{% endif %}</h3><strong>{% if row.estimate != None %}{{ row.estimate|tien_tran }}đ{% elif view_totals and view_totals.total != None %}{{ view_totals.total|tien_tran }}đ{% else %}—{% endif %}</strong></div>
+  {% if row.quote_terms %}<p class="mo-note"><b>Thỏa thuận giá / trọng lượng / tiền công:</b> {{ row.quote_terms }}</p>{% endif %}
+  <div class="mo-line mo-order-deposit"><h3>Tiền cọc</h3><strong>{{ row.TienCoc|tien_tran }}đ</strong></div><div class="mo-line"><span>TM {{ row.CashPay|tien_tran }}đ</span><span>CK {{ row.CardPay|tien_tran }}đ</span></div>{% if not row.split_ok %}<p class="mo-error">Lệch phân bổ TM/CK.</p>{% endif %}
+</section>
+<section class="mo-box"><h3>Hình mẫu &amp; thành phẩm</h3><div class="mo-order-photo-grid">
+  {% for photo in photos %}<figure class="mo-order-photo"><figcaption>{{ photo.label }}</figcaption>{% if photo.url %}<a href="{{ photo.url }}" target="_blank" rel="noopener" hx-boost="false" data-mo-photo-open data-photo-label="{{ photo.label }}" aria-label="Xem {{ photo.label }} toàn màn hình"><img src="{{ photo.url }}" alt="{{ photo.label }}" loading="lazy" decoding="async"></a>{% else %}<div class="mo-order-photo-empty">Chưa có hình</div>{% endif %}</figure>{% endfor %}
+</div></section>
 {% if links or changes %}<section class="mo-box"><h3>Hóa đơn liên kết</h3>{% for link in links %}<p>{{ link.BillCode }} · {% if link.Status == 'C' %}Đã chốt{% else %}{{ link.Status }}{% endif %}</p>{% endfor %}{% for link in changes %}<p>Phiếu đổi · {{ link.TrnID }}</p>{% endfor %}</section>{% endif %}
-{% if notes %}<section class="mo-box"><h3>Ghi chú</h3>{% for note in notes %}<p class="mo-note">{% if note.date %}<b>{{ note.date }}</b> · {% endif %}{{ note.text }}</p>{% endfor %}</section>{% endif %}
-{% endif %}</div>{% endblock %}
+<dialog class="mo-photo-dialog" aria-label="Xem hình phiếu"><header><b data-mo-photo-title>Hình phiếu</b><button type="button" data-mo-photo-close aria-label="Đóng hình">×</button></header><div><img data-mo-photo-full alt="Hình phiếu"></div></dialog>
+{% endif %}</div>
+<script src="{% static 'js/mobile_order_detail.js' %}?v=20261013.1"></script>
+{% endblock %}

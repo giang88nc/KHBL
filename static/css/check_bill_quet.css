@@ -1,0 +1,42 @@
+/* CHECK BILL — bổ sung Đợt 1 + 2 (GĐ duyệt 22/12/2026). Tệp riêng, nạp SAU check_bill.css — không sửa chỗ GĐ đã chỉnh. */
+
+/* Thông báo kết quả quét dính ngay dưới thanh quét (cuộn bảng vẫn thấy kết quả tờ vừa quét) */
+.cb-kq{position:sticky;top:calc(var(--cb-quet-h,44px) + 4px);z-index:4}
+.cb-kq .cb-tin{box-shadow:0 4px 14px rgba(28,25,23,.10)}
+.cb-tin--chu-y{background:#FFF4E0;border-color:#E9C27A;color:#8A520F}
+
+/* Đang gửi (hàng đợi) — thay cho htmx-request của form cũ */
+.cb-quet.is-gui .cb-quet__cho{display:inline}
+.cb-quet.is-gui{border-color:var(--gold-300,#E4C56A)}
+
+/* Mất kết nối: mã chưa gửi được vẫn giữ lại, hiện rõ để nhân viên biết */
+.cb-hang-doi{position:sticky;top:calc(var(--cb-quet-h,44px) + 4px);z-index:6;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:6px 10px;border:1px solid #E4B4A8;border-radius:6px;background:#FBEDE9;color:#8E2F22;font-size:13px;font-weight:700}
+.cb-hang-doi[hidden]{display:none}
+.cb-hang-doi span{font-family:var(--f-mono,ui-monospace,Consolas,monospace);font-weight:600}
+.cb-hang-doi button{margin-left:auto;cursor:pointer;font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;
+  border:1px solid #B3402A;background:#fff;color:#B3402A}
+
+/* Mã CHƯA KIỂM ĐƯỢC (lỗi riêng mã / kết quả lỗi đến muộn khi xả hàng đợi) — giữ tới khi bấm Đã xem */
+.cb-loi-ds{margin:4px 0;padding:6px 10px;border:1px solid #E4B4A8;border-left:4px solid #B3402A;border-radius:6px;background:#FFF8F6;
+  color:#8E2F22;font-size:13px}
+.cb-loi-ds[hidden]{display:none}
+.cb-loi-ds ul{margin:4px 0 6px 18px;padding:0;max-height:120px;overflow:auto}
+.cb-loi-ds li b{font-family:var(--f-mono,ui-monospace,Consolas,monospace)}
+.cb-loi-ds__nut{display:flex;gap:6px}
+.cb-loi-ds button{cursor:pointer;font:inherit;font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid #B3402A;background:#fff;color:#B3402A}
+
+/* Nhóm đã kiểm chỉ vẽ 20 tờ mới nhất — nút Xem tất cả / Thu gọn */
+.cb-xem-tat{margin-left:auto;cursor:pointer;font:inherit;font-size:11px;font-weight:600;letter-spacing:0;padding:1px 8px;
+  border:1px solid var(--line,#EAE4D6);border-radius:4px;background:#fff;color:var(--gold-700,#8C6A1D)}
+.cb-xem-tat:hover{background:var(--gold-100,#F7EFD8);border-color:var(--gold-500,#C9A02C)}
+
+/* Màn 1024 px: 5 thẻ số liệu giữ MỘT hàng (trước rớt 3 hàng, đẩy bảng xuống dưới) */
+@media(max-width:1100px){
+  .cb-kpi{grid-template-columns:1.2fr repeat(4,minmax(0,1fr))}
+  .cb-kpi__o{padding:3px 6px}
+  .cb-kpi__o b{font-size:16px}
+  .cb-kpi__o b small{font-size:12px}
+  .cb-kpi__o>small{font-size:10.5px}
+}
+@media(max-width:760px){.cb-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -38,9 +38,13 @@ $PY = "$G\venv\Scripts\python.exe"
             Lenh = "`"$G\ops\caddy\caddy.exe`" run --config `"$G\ops\caddy\Caddyfile`" --adapter caddyfile"
             Log = "$G\logs\caddy.log"
             Http = @{ Url = 'https://localhost:8100/'; Ma = '^(200|302)$' } }
+        # 22/12/2026: scheduler TU GHI logs\scheduler.log + xoay vong (KHBL_SCHEDULER_LOG_XOAY=1, xem
+        # run_scheduler.py): sang ngay / qua 100 MB -> logs\scheduler\scheduler-YYYY-MM-DD.log.gz, giu 30 ban.
+        # cmd >> chi hung loi truoc khi Python tiep quan -> scheduler_console.log (KHONG tro lai scheduler.log:
+        # cmd giu tep suot doi thi khong doi ten/xoay vong duoc).
         @{ Ten = 'Scheduler'; Cong = 8109; DauHieu = 'run_scheduler'; ThuMuc = $G; ChoGiay = 60
             Lenh = "`"$PY`" manage.py run_scheduler"
-            Log = "$G\logs\scheduler.log"; Env = @{ PYTHONUTF8 = '1' } }
+            Log = "$G\logs\scheduler_console.log"; Env = @{ PYTHONUTF8 = '1'; KHBL_SCHEDULER_LOG_XOAY = '1' } }
     )
     DonSot       = @(
         @{ Ten = 'WATCHDOG_KHBL cu'; DauHieu = 'WATCHDOG_KHBL' }

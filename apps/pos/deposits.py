@@ -67,7 +67,12 @@ def don_sau_khi_xoa(c, pk, header_cu, user):
     ten = getattr(user, 'username', '') or ''
     DepositStockHold.objects.filter(target=c.target, trn_id=pk, active_key__isnull=False).update(
         active_key=None, released_at=timezone.now(), released_by=ten)
-    DepositOrderState.objects.filter(target=c.target, trn_id=pk).delete()
+    from .deposit_photos import retire_file
+    states=DepositOrderState.objects.filter(target=c.target, trn_id=pk)
+    photos=states.values_list('photos',flat=True).first() or {}
+    states.delete()
+    for path in photos.values():
+        retire_file(c.target,path)
     DepositEvent.objects.create(
         target=c.target, trn_id=pk, action='delete', username=ten,
         note='Xóa phiếu sau khi xác nhận Passcode; hàng đang giữ đã trả về kho.',
@@ -85,8 +90,10 @@ class FilterForm(forms.Form):
     end = forms.DateField(required=False, label='Ngày hẹn đến', widget=forms.DateInput(attrs={'type': 'date'}))
     status = forms.ChoiceField(required=False, label='Trạng thái', choices=[('', 'Tất cả trạng thái'), ('X', 'Chưa giao'), *STATES.items()])
     due = forms.ChoiceField(required=False, label='Ngày hẹn', choices=[('', 'Tất cả lịch hẹn'), ('overdue', 'Quá hẹn'), ('today', 'Hẹn hôm nay'), ('soon', 'Trong 2 ngày tới'), ('none', 'Chưa hẹn ngày')])
-    sort = forms.ChoiceField(required=False, label='Sắp xếp', choices=[('priority', 'Việc cần xử lý trước'), ('newest', 'Mới nhất'), ('due', 'Ngày hẹn gần nhất'), ('delivered', 'Ngày giao thực tế')])
-    quick = forms.ChoiceField(required=False, label='Công việc', choices=W.QUICK)
+    sort = forms.ChoiceField(required=False, label='Sắp xếp', choices=[('priority', 'Việc cần xử lý trước'), ('newest', 'Ngày đặt mới nhất'), ('due', 'Ngày hẹn gần nhất'), ('delivered', 'Ngày giao thực tế'), ('used', 'Sử dụng gần nhất')])
+    quick = forms.ChoiceField(required=False, choices=W.QUICK,widget=forms.HiddenInput)
+    inventory = forms.ChoiceField(required=False,label='Trạng thái',choices=[('','Tất cả'),('I','I · Trong kho'),('O','O · Đã xuất'),('S','S · Đã bán'),('?','Không có mã trên KK')])
+    progress = forms.ChoiceField(required=False, label='Tiến độ', choices=W.PROGRESS_FILTER)
     source = forms.ChoiceField(required=False, label='Nguồn hàng', choices=W.SOURCES)
     mine = forms.BooleanField(required=False, label='Của tôi')
 
@@ -138,6 +145,15 @@ class WeightInput(forms.TextInput):
 
 
 class DepositForm(forms.Form):
+    RequirementsEnabled = forms.BooleanField(label='Nội dung yêu cầu',required=False,widget=forms.CheckboxInput(attrs={'data-dc-requirements-toggle':''}))
+    RequirementsTemplate = forms.ChoiceField(label='Mẫu yêu cầu',required=False,choices=[('pair','Nhẫn cặp'),('other','Khác')],initial='pair',widget=forms.RadioSelect)
+    Requirements = forms.CharField(label='Nội dung yêu cầu',required=False,max_length=20000,widget=forms.HiddenInput)
+
+    def clean_Requirements(self):
+        from .deposit_requirements import clean
+        try:return clean(self.cleaned_data.get('Requirements'))
+        except ValueError as exc:raise forms.ValidationError(str(exc))
+
     DocumentPhone = forms.CharField(label='SĐT trên phiếu', max_length=20, required=False, widget=forms.TextInput(attrs={'type':'tel','list':'dc-phone-options'}))
 
     def clean_DocumentPhone(self):
@@ -164,13 +180,29 @@ class DepositForm(forms.Form):
 
     def clean(self):
         data = super().clean()
+        if self.data.get('requirements_version')=='2' and not getattr(self,'restricted_edit',False):
+            if not data.get('RequirementsEnabled'):data['Requirements']=''
+            elif not data.get('Requirements'):
+                from .deposit_requirements import TEMPLATES
+                data['Requirements']=TEMPLATES[data.get('RequirementsTemplate') or 'pair']
+        elif not getattr(self,'restricted_edit',False):
+            data['RequirementsEnabled']=bool(data.get('Requirements'))
         self.raw_description=data.get('Description','')
         if self.data.get('description_format')=='json':
             try:
                 self.raw_description=O.validate_notes(data.get('NoteEntries') or [])
                 if data.get('NoteText'): self.raw_description.append({'date':timezone.localdate().isoformat(),'text':data['NoteText']})
             except ValueError as exc: self.add_error('NoteEntries',str(exc))
-        if (self.data.get('editor_version')=='2' or any(k in self.data for k in ('CashDeposit','BankDeposit'))) and not getattr(self,'restricted_edit',False):
+        if self.data.get('deposit_mode')=='total' and not getattr(self,'restricted_edit',False):
+            total=data.get('TienCoc')
+            bank=Decimal(self.initial.get('BankDeposit') or 0)
+            if total is None:
+                if 'TienCoc' not in self.errors: self.add_error('TienCoc','Nhập số tiền cọc.')
+            elif total<bank:
+                self.add_error('TienCoc','Tiền cọc không thể thấp hơn CK đã nhận.')
+            else:
+                data.update(CashDeposit=total-bank,BankDeposit=bank)
+        elif (self.data.get('editor_version')=='2' or any(k in self.data for k in ('CashDeposit','BankDeposit'))) and not getattr(self,'restricted_edit',False):
             for key in ('CashDeposit','BankDeposit'):
                 if data.get(key) is None: self.add_error(key,'Nhập số tiền, hoặc 0 nếu không có.')
             if data.get('CashDeposit') is not None and data.get('BankDeposit') is not None:
@@ -191,6 +223,8 @@ class OrderLineForm(forms.Form):
                             choices=[('new', 'Không có sẵn · Đặt mới'), ('stock', 'Có sẵn trong kho')])
     ProductCode = forms.RegexField(r'^[^|\r\n]+$', label='Mã hàng trong kho', required=False, max_length=80,
                                   widget=forms.TextInput(attrs={'placeholder': 'Tìm mã hoặc tên hàng trong kho…', 'autocomplete': 'off'}))
+    SampleCode = forms.CharField(label='Mã hàng mẫu', required=False, max_length=80,
+        widget=forms.TextInput(attrs={'placeholder':'Quét / nhập mã SP mẫu','autocomplete':'off','aria-label':'Mã hàng mẫu'}))
     ProductDesc = forms.CharField(label='Món đặt hàng', max_length=500)
     GoldCode = forms.ChoiceField(label='Loại vàng')
     SL = forms.IntegerField(label='Số lượng', min_value=1, max_value=9999, initial=1)
@@ -259,10 +293,14 @@ def decorate(row, order=False):
 
 
 def listing(c, data, page):
-    from .deposit_operations import overlay
     snapshot = W.read_snapshot(c, refresh=data.get('refresh', False))
-    rows = W.classify(overlay(W.prepare(snapshot),c.target))
-    return {**W.paginate(rows, data, page, data.get('emp_id', '')), 'as_of': snapshot['as_of']}
+    rows, _ = W.workspace_rows(c, snapshot)
+    result={**W.paginate(rows, data, page, data.get('emp_id', '')), 'as_of': snapshot['as_of']}
+    from .deposit_stock_check import annotate_receipt_checks
+    annotate_receipt_checks(result['rows'],c.target)
+    from .deposit_tab_badges import counts
+    result['tab_badges']=counts(c,rows,refresh=True)
+    return result
 
 
 @require_GET
@@ -273,24 +311,56 @@ def index(request):
         return messages_listing(request)
     params = request.GET.copy()
     params.setdefault('tab', 'all')
+    if params['tab']=='stock':
+        params.setdefault('inventory','')
+        params.setdefault('progress','open')
     if params['tab'] in ('money', 'orders', 'pending', 'delivered'):
         params['tab'] = 'all'
     today = timezone.localdate()
     params['status'] = O.TAB_STATUS.get(params['tab'], '')
-    params.setdefault('sort', 'priority' if params['tab'] in ('ready','pending') else 'delivered' if params['tab'] == 'delivered' else 'newest')
+    tab = params['tab']
+    if tab == 'applied':
+        params['due'] = ''
+        if params.get('sort') not in ('used','due','newest'):
+            params['sort'] = 'used'
+    elif params.get('sort') in (None, '', 'used'):
+        params['sort'] = 'priority' if tab in ('ready','ordering') else 'newest'
+    if tab == 'all' and params.get('progress') in ('cancelled','delivered'):
+        params['due'] = ''
     form = FilterForm(params)
-    ctx = dict(nav_active='datcoc', form=form, tab=params['tab'], tabs=O.TABS,
+    progress_by_tab={'new':{'new'}, 'ready':{'ready'}, 'ordering':{'ordering','crafting'}, 'applied':{'delivered'}}
+    if tab in progress_by_tab:
+        form.fields['progress'].choices=[(key, label) for key,label in W.PROGRESS_FILTER
+                                         if not key or key in progress_by_tab[tab]]
+    sorts = {'used','newest','due'} if tab=='applied' else {'priority','newest','due'}
+    form.fields['sort'].choices=[(key, label) for key,label in form.fields['sort'].choices if key in sorts]
+    if params['tab']=='stock':
+        from .deposit_stock import PROGRESS_LABEL
+        form.fields['progress'].choices=[('open',PROGRESS_LABEL),*W.PROGRESS_FILTER]
+    if tab in ('stock','samples'):
+        form.fields['q'].label='Mã SP / phiếu / khách'
+        form.fields['q'].widget.attrs['placeholder']='Mã SP, mã phiếu, tên khách hoặc SĐT…'
+    ctx = dict(nav_active='datcoc', form=form, tab=params['tab'], tabs=O.TABS, filter_version=2,
                default_start=(today - dt.timedelta(days=90)).isoformat(), today=today.isoformat(),
-               can_edit=allowed(request.user, 'can_edit'), can_delete=allowed(request.user, 'can_delete'))
+               can_edit=allowed(request.user, 'can_edit'), can_full_edit=allowed(request.user,'can_view'), can_delete=allowed(request.user, 'can_delete'))
     if form.is_valid():
         try:
             pu = pmv_user_for_web_user(request.user)
             data = {**form.cleaned_data, 'emp_id': pu.emp_id if pu else '', 'refresh': params.get('refresh') == '1'}
-            ctx.update(listing(PmvClient(tag='datcoc-list'), data, params.get('page', 1)))
+            if tab in ('stock','samples'):
+                from .deposit_stock import listing as stock_listing
+                client=PmvClient(tag='datcoc-stock')
+                ctx.update(stock_listing(client,data,params.get('page',1)))
+                if tab=='samples' and ctx['can_edit']:
+                    for item in ctx['sample_inventory']:
+                        item['token']=signing.dumps([client.target,item['id'],item['version'],request.user.pk],salt='dc-return')
+            else:
+                ctx.update(listing(PmvClient(tag='datcoc-list'), data, params.get('page', 1)))
         except Exception:
             log.exception('Không tải được danh sách đặt cọc')
             ctx['error'] = 'Không kết nối được dữ liệu đặt cọc. Vui lòng thử lại.'
-    return render(request, 'pos/_dat_coc_list.html' if request.headers.get('HX-Request') else 'pos/dat_coc.html', ctx)
+    fragment={'stock':'pos/_dat_coc_stock.html','samples':'pos/_dat_coc_samples.html'}.get(tab,'pos/_dat_coc_list.html')
+    return render(request, fragment if request.headers.get('HX-Request') else 'pos/dat_coc.html', ctx)
 
 
 @require_GET
@@ -306,21 +376,22 @@ def report(request):
     try:
         c = PmvClient(tag='datcoc-report')
         snapshot = W.read_snapshot(c)
-        from .deposit_operations import overlay
-        rows = [r for r in W.classify(overlay(W.prepare(snapshot),c.target)) if W.matches(r, {**form.cleaned_data, 'tab':'scope', 'date_field':'created'})]
+        prepared, _ = W.workspace_rows(c, snapshot)
+        owner = pmv_user_for_web_user(request.user) if form.cleaned_data.get('mine') else None
+        rows = [r for r in prepared if W.matches(r, {**form.cleaned_data, 'tab':'scope'}, owner.emp_id if owner else '')]
         ctx.update(W.operations_report(rows), stats=W.summarize(rows), as_of=snapshot['as_of'])
         if request.GET.get('export') == 'csv':
             response = HttpResponse(content_type='text/csv; charset=utf-8')
             response['Content-Disposition'] = 'attachment; filename="dat-hang-cong-viec.csv"'
             response.write('\ufeff')
             writer = csv.writer(response)
-            writer.writerow(['Mã phiếu cọc','Số chứng từ cọc','Hóa đơn liên kết','Ngày đặt','Khách','SĐT','Tiến độ','Ngày hẹn','Phụ trách','Việc tiếp theo','Cọc ghi trên phiếu (VND)','Trạng thái đối soát','Dữ liệu đến'])
+            writer.writerow(['Mã phiếu cọc','Số chứng từ cọc','Hóa đơn liên kết','Ngày đặt','Khách','SĐT','Tiến độ','Ngày hẹn','Phụ trách','Việc tiếp theo','Cọc ghi trên phiếu (VND)','Thanh toán','Cảnh báo','Dữ liệu đến'])
             def cell(value):
                 text = str(value or '')
                 return "'" + text if text.lstrip().startswith(('=','+','-','@')) or text.startswith(('\t','\r')) else text
             for r in rows:
                 writer.writerow([cell(r.get(k)) for k in ('TrnID','BillCode','application_codes','TrnDate','CustName','Phone','state_name','promise_date','responsible','next_task')]
-                                + [format(Decimal(r.get('TienCoc') or 0),'f'),r['money_name'],snapshot['as_of'].isoformat()])
+                                + [format(Decimal(r.get('TienCoc') or 0),'f'),cell(r['payment_label']),cell(r['review_warning']),snapshot['as_of'].isoformat()])
             return response
     except Exception:
         log.exception('Báo cáo đặt hàng')
@@ -354,10 +425,42 @@ def customers(request):
     return render(request, 'pos/_dat_coc_customers.html', {'customers': rows, 'query': q, 'error': error})
 
 
-@require_GET
+@require_http_methods(['GET','POST'])
 def products(request):
+    term = request.GET.get('q', '').strip()
+    if request.GET.get('sample')=='1' or request.GET.get('finished')=='1':
+        authorize(request)
+        from .deposit_editing import unlocked
+        from .deposit_editor import sample_product, held_products
+        c=PmvClient(tag='datcoc-sample')
+        if not allowed(request.user,'can_edit'):
+            pk=request.POST.get('receipt')
+            try:
+                if not pk or not unlocked(request,c,pk):
+                    raise PermissionDenied
+            except ValueError as exc:
+                return JsonResponse({'error':str(exc)},status=403)
+        try:
+            if request.GET.get('finished')=='1':
+                from .deposit_finished import product
+                try:
+                    item=product(c,term)
+                except ValueError as exc:
+                    return JsonResponse({'error':str(exc)},status=400)
+                from .deposit_editor import price_context
+                prices,_=price_context(c)
+                return JsonResponse({'product':item,'rates':prices['rates']})
+            sample=sample_product(c,term)
+            holder=next((s['id'] for s in held_products(c.target)
+                         if s['code'].casefold()==sample['code'].casefold()),'') if sample else ''
+            return JsonResponse({'sample':sample,'held_by':holder})
+        except Exception:
+            log.exception('Không tra được mã hàng mẫu')
+            return JsonResponse({'error':'Không tra được mã hàng mẫu. Thử lại.'},status=503)
+    if request.method!='GET':
+        return HttpResponse(status=405)
     authorize(request, 'can_edit')
-    term = request.GET.get('q', '').strip()[:80]
+    term=term[:80]
     if len(term) < 2:
         return JsonResponse({'rows': []})
     c = PmvClient(tag='datcoc-stock-search')
@@ -370,7 +473,11 @@ def products(request):
                         "WHERE p.Status='I' AND (p.ProductCode LIKE ? OR p.ProductDesc LIKE ?) ORDER BY p.ProductCode"),
                        (term,) if request.GET.get('exact')=='1' else (search, search))
         factor = Decimal('100') if request.GET.get('units') in ('mobile','display') else Decimal(c.query('SELECT dbo.fun_GetHS() factor')[0]['factor'])
+        from .deposit_editor import held_products
+        held={s['code'].casefold():s['id'] for s in held_products(c.target)} if rows else {}
         for row in rows:
+            holder=held.get(row['ProductCode'].strip().casefold())
+            if holder: row['sample_holder']=holder
             scale = factor if row['WeightUnit'] == 'L' else Decimal(1)
             for key in ('TotalWeight', 'DiamondWeight'):
                 row[key] = (Decimal(row[key] or 0) / scale).quantize(Decimal('.00000001'))
@@ -403,7 +510,7 @@ def xml_lines(cleaned, pk=''):
     return tostring(root, encoding='unicode')
 
 
-def save(c, data, cleaned_lines, user, old=None, contact_intent=None):
+def save(c, data, cleaned_lines, user, old=None, contact_intent=None, update_intent=None):
     data=dict(data)
     if O._json_description(data.get('Description')) is None:
         legacy=O.parse_description(data.get('Description'))
@@ -444,7 +551,16 @@ def save(c, data, cleaned_lines, user, old=None, contact_intent=None):
         from . import document_contacts as DC
         contact=DC.payload(data['CustID'],customers[0].get('CustName'),data.get('DocumentPhone',customers[0].get('Phone')),contact_intent['actor'])
         contact_intent=DC.begin('KHBL_DEPOSIT',contact_intent['token'],contact,c.target,pk)
-    _, sets = c.call('TRN_DATCOC_Upd' if old else 'TRN_DATCOC_Ins', write=True, **params)
+    if update_intent:
+        from .deposit_models import DepositUpdateSync
+        update_intent.payload={**update_intent.payload,'expected_xml':params['p_XML']}
+        update_intent.save(update_fields=['payload','updated_at'])
+    if old and update_intent and update_intent.payload.get('full_tender'):
+        from apps.pmv import gateway
+        tender=update_intent.payload['full_tender']
+        _,sets=gateway.pmv_deposit_full_update(old,params,tender['cash'],tender['bank'],target=c.target)
+    else:
+        _, sets = c.call('TRN_DATCOC_Upd' if old else 'TRN_DATCOC_Ins', write=True, **params)
     result = next((r for rs in sets for r in rs if 'ErrCode' in r), None)
     if not result or result.get('ErrCode') != 0 or not result.get('TrnID'):
         raise ValueError('PMV chưa xác nhận lưu phiếu. Hãy kiểm tra danh sách trước khi thử lại.')
@@ -479,7 +595,6 @@ def xoa(request, pk):
     Cùng khuôn popup xác nhận của màn bán: nói rõ phiếu/khách/tiền/người thao tác/hậu quả, nhập
     Passcode mới xóa. Không đi qua popup phiếu đầy đủ nên người dùng bấm một nhát là xong.
     """
-    from .ban_coc import da_dung
     from .deposit_models import DepositEvent, DepositMoneyOperation
 
     authorize(request, 'can_delete')
@@ -492,7 +607,7 @@ def xoa(request, pk):
            'has_money': Decimal(h.get('CashPay') or 0) != 0 or Decimal(h.get('CardPay') or 0) != 0,
            'has_activity': DepositEvent.objects.filter(target=c.target, trn_id=pk).exists()
                            or DepositMoneyOperation.objects.filter(target=c.target, trn_id=pk).exists()}
-    ctx['chan'] = _chan_xoa(c, pk, h, da_dung)
+    ctx['chan'] = _chan_xoa(c, pk, h)
     if request.method == 'POST' and not ctx['chan']:
         try:
             kiem_passcode(request, pk, ctx)
@@ -503,7 +618,7 @@ def xoa(request, pk):
                 hien = header(c, pk)                       # đọc lại ngay trước khi ghi
                 if not hien:
                     raise ValueError('Phiếu vừa bị xóa ở nơi khác.')
-                ctx['chan'] = _chan_xoa(c, pk, hien, da_dung)
+                ctx['chan'] = _chan_xoa(c, pk, hien)
                 if ctx['chan']:
                     raise ValueError(ctx['chan'])
                 c.call('TRN_DATCOC_Del', write=True, p_TrnID=pk, p_UserUpd=pu.user_id,
@@ -522,12 +637,19 @@ def xoa(request, pk):
     return render(request, 'pos/_dat_coc_xoa.html', ctx)
 
 
-def _chan_xoa(c, pk, h, da_dung):
-    """Câu chặn (rỗng = cho xóa). Hai chốt này là vật lý dữ liệu, Passcode không mở được."""
-    from .deposit_models import DepositMoneyOperation
+def _chan_xoa(c, pk, h):
+    """Câu chặn (rỗng = cho xóa)."""
+    from .deposit_models import DepositMoneyOperation, DepositOrderState
+    from .deposit_editor import held_samples
+    pricing=DepositOrderState.objects.filter(target=c.target,trn_id=pk).values_list('pricing',flat=True).first()
+    if held_samples(pricing):
+        return 'Còn mã đang giữ mẫu. Mở Xem phiếu và chọn Trả kho trước khi xóa.'
 
-    if da_dung(c.target, pk):
-        return 'Phiếu cọc đã được dùng cho hóa đơn bán — tiền cọc đã cấn vào đơn đó, không xóa được.'
+    from .deposit_application import assert_unlinked
+    try:
+        assert_unlinked(c, pk, header=h)
+    except ValueError as exc:
+        return str(exc)
     if DepositMoneyOperation.objects.filter(target=c.target, trn_id=pk, active_key__isnull=False).exists():
         return 'Phiếu đang có thao tác tiền chờ xử lý. Kiểm tra hoặc hủy yêu cầu đó trước.'
     if (h.get('Status') or '').strip() != 'W':
@@ -542,7 +664,7 @@ def popup(request, action, pk=None):
         raise Http404
     if action == 'view' and request.method != 'GET':
         return HttpResponse(status=405)
-    authorize(request, {'view': 'can_view', 'delete': 'can_delete'}.get(action, 'can_edit'))
+    authorize(request, {'view': 'can_view', 'delete': 'can_delete','edit':'can_view'}.get(action, 'can_edit'))
     c = PmvClient(tag='datcoc:' + request.user.username)
     ctx = {'action': action, 'pk': pk, 'title': {'view': 'Chi tiết phiếu đặt hàng', 'add': 'Lập phiếu đặt hàng',
             'edit': 'Sửa phiếu đặt hàng', 'delete': 'Xóa phiếu đặt hàng'}[action]}
@@ -562,24 +684,44 @@ def popup(request, action, pk=None):
         # XÁC NHẬN PASSCODE. Trước đây chặn cứng và bắt dùng "Hủy đặt hàng" — nay chỉ còn là cảnh báo.
         ctx['xoa_can_pass'] = action=='delete' and bool(ctx['has_activity'] or ctx['has_money'])
         # 11/09/2026: phiếu đã áp vào hóa đơn bán = KHÓA, chỉ còn xem (tiền cọc đã cấn vào đơn đó)
-        from .ban_coc import da_dung
-        ctx['da_ap_hoa_don'] = bool(h and da_dung(c.target, pk))
-        if ctx['da_ap_hoa_don'] and action == 'delete':
-            raise ValueError('Phiếu cọc đang áp dụng hóa đơn; gỡ áp dụng trước khi xóa phiếu.')
+        from .deposit_money import financial
+        from . import deposit_application as application
+        from .deposit_models import DepositOrderState
+        state=DepositOrderState.objects.filter(target=c.target,trn_id=pk).first() if pk else None
+        lock_money=financial(c,pk,header=h) if h else None
+        ctx['application_locked']=bool(lock_money and (lock_money['links'] or lock_money['changes']))
+        ctx['da_ap_hoa_don'] = bool(lock_money and lock_money['applied'])
+        if h and action in ('edit','delete'):
+            reason = application.lock_reason(lock_money,state)
+            if reason: raise ValueError(reason)
         if h and not h['estimate']:
             h['estimate'] = None
         old_lines = lines(c, pk) if pk else []
         ctx['lines'] = [O.item_info(r) for r in old_lines]
         if h:
             from .deposit_operations import overlay
-            ctx['application_links']=c.query('SELECT b.TrnID,b.BillCode invoice_bill_code,b.Status '
-                'FROM TRN_RT_BUYSELL_DatCoc l WITH (NOLOCK) JOIN TRN_RT_BUYSELL b WITH (NOLOCK) ON b.TrnID=l.TrnID '
-                "WHERE l.DatCocID=? AND b.IsDel='0'",(pk,))
-            work = W.classify(overlay(W.prepare({'headers':[h],'items':{pk:ctx['lines']}}),c.target))[0]
+            ctx['application_links']=lock_money['links']+lock_money['changes']
+            work = W.prepare({'headers':[h],'items':{pk:ctx['lines']}})[0]
+            work.update(application_links=lock_money['links'], application_changes=lock_money['changes'],
+                        application_applied=lock_money['applied'], money_confirmed=lock_money.get('confirmed',False),
+                        money_balance=lock_money.get('balance'), direct_valid=lock_money.get('direct_valid',False),
+                        settlement_valid=lock_money.get('settlement_valid',lock_money.get('valid',False)))
             if ctx['da_ap_hoa_don']:
-                work.update(fulfilment='applied',state_name=W.FULFILMENT['applied'],state_css='applied',application_applied=True,active=False)
+                work['money_name']='Đã cấn hóa đơn'
+            elif lock_money.get('refunded'):
+                work['money_name']='Đã hoàn toàn bộ'
+            elif ctx['application_links']:
+                work['money_name']='Đã liên kết · chờ chốt' if len(ctx['application_links'])==1 and ctx['application_links'][0].get('Status')=='W' else 'Cọc liên kết · cần đối soát'
+            elif work['money_confirmed']:
+                work['money_name']='Đã thu · còn giữ'
+            from .deposit_review import annotate
+            work = W.classify(annotate(overlay([work],c.target), c))[0]
+            work['locked'] = work.get('locked') or application.is_locked(lock_money, state)
+            if work['can_apply'] and not work['items'] and application.missing_details(c.target,pk,h.get('CardPay'),state):
+                work['can_apply']=False
             ctx['work']=work
             ctx['can_operate']=allowed(request.user,'can_edit')
+            ctx['can_full_edit']=allowed(request.user,'can_view') and not work['locked']
         ctx['unit'] = c.sys_param('UnitWeight') or 'đơn vị PMV'
         if h and h['mobile_order']:
             ctx['unit'] = 'chỉ (phiếu appMobile)'
@@ -592,64 +734,81 @@ def popup(request, action, pk=None):
                              'Chứng từ cọc → Hoàn/Hủy thu cho tiền về két trước, rồi xóa.')
         initial_header = {**h, 'TienCoc': Decimal(h.get('TienCoc') or 0).quantize(Decimal('0.001')),
                           'Description': h['note'], 'PromiseDate': h['promise_date'], 'Estimate': h['estimate']} if h else None
-        from .deposit_models import DepositOrderState
-        state=DepositOrderState.objects.filter(target=c.target,trn_id=pk).first() if pk else None
         from . import deposit_editing as X
         edit_unlocked=action=='edit' and request.method=='POST' and X.unlocked(request,c,pk)
         restricted=action=='edit' and not edit_unlocked
-        if edit_unlocked and (h['Status']!='W' or DepositMoneyOperation.objects.filter(target=c.target,trn_id=pk,active_key__isnull=False).exists()):
+        if request.method=='POST' and action=='edit' and not edit_unlocked and not allowed(request.user,'can_edit'):raise ValueError('Tài khoản này cần nhấn 🔓 Sửa và xác nhận PASSCODE riêng trước khi lưu.')
+        if edit_unlocked and (h['Status'] not in ('W','R','P') or DepositMoneyOperation.objects.filter(target=c.target,trn_id=pk,active_key__isnull=False).exists()):
             raise ValueError('Phiếu đã khóa hoặc đang xử lý tiền. Chỉ cập nhật thông tin vận hành.')
-        ctx.update(edit_locked=restricted,is_edit=action=='edit',can_unlock=bool(h and h['Status']=='W'),
+        ctx.update(edit_locked=restricted,is_edit=action=='edit',can_unlock=bool(h and not work['locked'] and h['Status'] in ('W','R','P')),
                    edit_grant=request.POST.get('edit_grant','') if edit_unlocked else '',
                    saved_notes_count=len(X.entries(h,state)) if h else 0)
-        if h and (ctx['da_ap_hoa_don'] or state and state.fulfilment=='applied'):
-            from .deposit_completion import sync
-            sync(c,pk,username=request.user.username)
-            state=DepositOrderState.objects.filter(target=c.target,trn_id=pk).first()
-            if state: ctx['work'].update(fulfilment=state.fulfilment,state_name=W.FULFILMENT[state.fulfilment])
         previous_progress=X.current_progress(state,ctx.get('work',{}))
         from . import deposit_photos as P
-        ctx['photos']=P.context(state,pk)
+        ctx['photos']=P.context(state,pk,slots=P.FINISHED)
+        ctx['legacy_samples']=P.context(state,pk,slots={k:P.SLOTS[k] for k in ('sample1','sample2') if state and state.photos.get(k)})
+        if h:
+            from .deposit_update_sync import pending
+            ctx['update_sync']=pending(c.target,pk)
+            if action=='view' and work.get('held_samples') and ctx['can_operate'] and not ctx['update_sync']:
+                ctx['sample_token']=signing.dumps([c.target,pk,state.version,request.user.pk],salt='dc-return')
         if action in ('add','edit') and request.method=='GET':
             ctx['token']=signing.dumps({**version(c,h),'source':X.source_stamp(h),'local':state.version if state else 0,'nonce':uuid.uuid4().hex},salt='datcoc')
         plan=(state.payment_plan if state else {}) or {}
         if h:
-            initial_header.update(CashDeposit=(h.get('CashPay') or 0) if ctx['has_money'] else plan.get('cash',h.get('TienCoc') or 0),
-                                  BankDeposit=(h.get('CardPay') or 0) if ctx['has_money'] else plan.get('bank',0))
-            if not h.get('TienCoc'): initial_header.update(CashDeposit=0,BankDeposit=0)
+            bank=Decimal(h.get('CardPay') or 0)
+            initial_header.update(CashDeposit=initial_header['TienCoc']-bank,BankDeposit=bank)
             if state: initial_header.update(PromiseDate=state.promise,EmpID=state.employee_id)
         else:
             pu=pmv_user_for_web_user(request.user)
             initial_header={'TienCoc':0,'CashDeposit':0,'BankDeposit':0,'EmpID':pu.emp_id if pu else ''}
+        from .deposit_requirements import clean as clean_requirements, TEMPLATES
+        ctx['requirements_templates']=TEMPLATES
+        ctx['requirements_html']=clean_requirements(state.requirements_html if state else '')
+        initial_header['Requirements']=ctx['requirements_html']
+        initial_header['RequirementsEnabled']=plan.get('requirements_enabled',bool(ctx['requirements_html']))
+        initial_header['RequirementsTemplate']=plan.get('requirements_template','pair')
         initial_header['DocumentPhone']=h.get('Phone','') if h else ''
         form = DepositForm(request.POST if request.method == 'POST' else None, initial=initial_header)
+        ctx.update(total_entry=True,allocated_bank=initial_header['BankDeposit'])
+        total_entry=request.POST.get('deposit_mode')=='total'
+        if total_entry:
+            for key in ('CashDeposit','BankDeposit'): form.fields[key].disabled=True
         form.initial['NoteEntries']=X.entries(h,state) if h else []
         X.configure(form,state,ctx.get('work',{}))
         form.restricted_edit=restricted
         if restricted:
-            for key in ('CustID','DocumentPhone','TienCoc','CashDeposit','BankDeposit','Estimate'): form.fields[key].disabled=True
+            for key in ('CustID','DocumentPhone','TienCoc','CashDeposit','BankDeposit','Estimate','Requirements','RequirementsEnabled','RequirementsTemplate'): form.fields[key].disabled=True
             if h['Status']!='W': form.initial['Estimate']=None
         form.fields['Description'].widget=forms.HiddenInput()
         if request.method=='GET' or request.POST.get('description_format')=='json':
             form.fields['Description'].disabled=True
             form.initial['Description']=''
         form.fields['CustID'].widget=forms.HiddenInput()
-        form.fields['TienCoc'].widget.attrs['readonly']=True
+        if restricted: form.fields['TienCoc'].widget.attrs['readonly']=True
         form.fields['Estimate'].widget=forms.HiddenInput()
         if request.POST.get('editor_version')=='2' or request.method=='GET':
-            form.fields['TienCoc'].required=False
+            form.fields['TienCoc'].required=total_entry and not restricted
             form.fields['Estimate'].disabled=True
-        if action == 'edit' and ctx['has_money']:
+        if action == 'edit' and ctx['has_money'] and not edit_unlocked:
             form.fields['TienCoc'].widget.attrs['readonly'] = True
             form.fields['TienCoc'].help_text = 'Phiếu đã ghi tiền: thu bổ sung hoặc hoàn cọc cần chứng từ riêng.'
             for key in ('CashDeposit','BankDeposit'): form.fields[key].widget.attrs['readonly']=True
         initial_lines = [{**O.item_info(row), **{k: row.get(k) if row.get(k) is not None else (1 if k == 'SL' else 0)
                            for k in ('SL', 'TotalWeight', 'DiamondWeight', 'GoldWeight', 'TaskPrice')}} for row in old_lines]
+        from . import deposit_editor as E
+        from . import deposit_finished as Z
+        if state:
+            E.restore_samples(initial_lines,state.pricing)
+            for row in initial_lines:
+                row['sample_rows']=[E.sample_context(s,state,pk) for s in row.get('samples',[])]
+                row['finished_rows']=[Z.context(p,state,pk) for p in row.get('finished',[])]
         for row in initial_lines:
             for key in ('TotalWeight', 'DiamondWeight', 'GoldWeight', 'TaskPrice'):
                 row[key] = Decimal(row[key]).quantize(Decimal('0.001') if key == 'TaskPrice' else Decimal('0.00000001'))
         if action=='view':
-            from . import deposit_editor as E
+            from .deposit_requirements import summary
+            ctx['requirements_summary']=summary(ctx['requirements_html'])
             pricing,_=E.price_context(c,bool(h['mobile_order']),state.pricing if state else None)
             view_lines=[]
             for row in initial_lines:
@@ -666,8 +825,11 @@ def popup(request, action, pk=None):
             view_notes=[{**n,'display_date':dt.date.fromisoformat(n['date']) if n.get('date') else None} for n in X.entries(h,state)]
             ctx.update(view_lines=view_lines,view_totals=totals,view_notes=view_notes)
         if action in ('add', 'edit'):
-            from . import deposit_editor as E
-            pricing,price_token=E.price_context(c,bool(h and h['mobile_order']),state.pricing if state else None)
+            live_prices={}
+            pricing,price_token=E.price_context(c,bool(h and h['mobile_order']),state.pricing if state else None,live=live_prices)
+            if h:
+                ctx['empty_finished']=Z.context({'uid':'__finished__'},None,None)
+                ctx['live_rates']=live_prices['rates']
             if request.method=='POST' and not restricted and request.POST.get('editor_version')=='2':
                 pricing=signing.loads(request.POST.get('pricing_token',''),salt='dc-pricing',max_age=7200)
                 if pricing['target']!=c.target or pricing['mobile']!=bool(h and h['mobile_order']): raise ValueError('Đích hoặc đơn vị đã đổi. Mở lại phiếu.')
@@ -686,48 +848,77 @@ def popup(request, action, pk=None):
             from . import services as _S
             form.fields['EmpID'].choices = [('', 'Chọn nhân viên')] + [(r['EmpID'], r['EmpName'])
                                                                        for r in _S.nhan_vien_ban()]
-            gold = [('', 'Loại vàng')] + [(code,code) for code in pricing['rates']]
             for f in line_set:
-                f.fields['GoldCode'].choices = gold
+                current=f.initial.get('GoldCode','')
+                mode=f.data.get(f.prefix+'-Mode',f.initial.get('Mode','new')) if f.is_bound else f.initial.get('Mode','new')
+                f.fields['GoldCode'].choices=E.gold_choices(pricing['rates'],current,stock=mode=='stock')
             empty = line_set.empty_form
-            empty.fields['GoldCode'].choices = gold
+            empty.fields['GoldCode'].choices=E.gold_choices(pricing['rates'])
             for f in [*line_set,empty]:
                 for key in ('Mode','TotalWeight','DiamondWeight','SL','Notes'): f.fields[key].widget=forms.HiddenInput()
                 f.fields['GoldWeight'].required=request.method=='GET' or request.POST.get('editor_version')=='2'
                 f.fields['GoldWeight'].widget.attrs['placeholder']='0'
                 f.fields['ProductCode'].widget.attrs['placeholder']='Mã / tìm hàng…'
             for index,error in stock_errors.items(): line_set.forms[index].add_error('ProductCode',error)
+            if not line_set.is_bound:
+                for f in line_set:
+                    f.samples=f.initial.get('sample_rows',[])
+            ctx['empty_sample']=E.sample_context({'uid':'__sample__'},None,None)
             ctx.update(form=form, line_set=line_set, empty_line=empty,editor_rates=pricing['rates'],pricing_token=price_token,
                        created_date=h['TrnDate'] if h else timezone.localdate(),price_at=pricing['at'],
                        today_iso=timezone.localdate().isoformat(),
                        customer_initial={k:h.get(k) for k in ('CustID','CustName','Phone','CMND','Address')} if h else {},
                        can_receive=not restricted and ctx['can_approve'] and not ctx['has_money'] and not (h and h['mobile_order']))
             if h:
-                from .deposit_money import financial
-                money=financial(c,pk)
-                ctx['application_text']='Đã áp dụng phiếu' if money['applied'] else 'Liên kết phiếu · cần đối soát' if money['links'] or money['changes'] else 'Chờ áp dụng phiếu'
                 ctx['local_metadata']=h['Status']!='W'
+            if line_set.is_bound and request.POST.get('editor_version')=='2':
+                E.validate_samples(c,line_set.forms,state,pk)
+            finished_ids=set()
+            sync_finished=False
+            if h:
+                ready=form['Progress'].value()=='ready'
+                had_finished=any(row.get('finished') for row in initial_lines)
+                ctx['had_finished']=had_finished
+                finished_ids=Z.bind(c,line_set.forms,initial_lines,state,pk,request.POST,form['Progress'].value())
+                sync_finished=ready and request.POST.get('finished_version')=='1'
+                reprice=sync_finished and (bool(finished_ids) or had_finished)
+                if reprice:pricing=live_prices
         if request.method == 'POST':
             receive_on_save = action == 'add' or request.POST.get('payment_action') == 'receive'
             if restricted:
-                if form.is_valid(): return X.save_direct(request,c,h,state,form,ctx['work'],old_lines,money)
+                if form.is_valid():
+                    revised=None
+                    if reprice:
+                        quoted=Z.quote(initial_lines,pricing)
+                        revised=({**pricing,'lines':quoted['lines']},quoted['total'])
+                    return X.save_direct(request,c,h,state,form,ctx['work'],old_lines,lock_money,
+                                         revised=revised,finished_ids=finished_ids)
                 ctx['error']='Vui lòng kiểm tra các ô được đánh dấu bên dưới.'
             elif action in ('add', 'edit') and not (form.is_valid() & line_set.is_valid()):
                 ctx['error'] = 'Vui lòng kiểm tra các ô được đánh dấu bên dưới.'
             else:
-                prepared_photos=P.prepare(request.FILES) if action!='delete' else {}
+                if action=='delete' and state and E.held_samples(state.pricing):
+                    raise ValueError('Còn mã đang giữ mẫu. Xác nhận đã trả kho trước khi xóa phiếu.')
+                sample_ids=E.sample_changes(state,line_set.cleaned_data,request.POST,request.FILES) if action!='delete' else set()
+                prepared_photos=P.prepare(request.FILES,sample_ids,finished_ids=finished_ids) if action!='delete' else {}
                 if action=='edit':
                     form.raw_description=X.check_notes(X.entries(h,state),form.raw_description)
                 progress=form.cleaned_data.get('Progress','new') if action!='delete' else ''
+                if action=='add':
+                    progress=O.initial_progress(line_set.cleaned_data,progress,requirements_enabled=form.cleaned_data['RequirementsEnabled'])
+                    form.cleaned_data['Progress']=progress
                 progress_notes=form.raw_description[len(X.entries(h,state)) if h else 0:] if action!='delete' else []
                 if progress.startswith('cancel_') and receive_on_save:
                     raise ValueError('Không thu cọc cho đơn đã hủy. Chọn Lưu phiếu để cập nhật tiến độ hủy.')
                 if action!='delete':
                     candidate=state or X.OP.base_state(c,h,ctx['lines']) if h else DepositOrderState(target=c.target)
+                    from .deposit_requirements import flags
+                    candidate.payment_plan={**candidate.payment_plan,**flags(form.cleaned_data)}
                     X.set_progress(candidate,progress,ctx['lines'] if h else [O.item_info(i) for i in line_set.cleaned_data if i and not i.get('DELETE')],request.user,ctx.get('work',{}),progress_notes)
                 quoted=None; save_lines=line_set.cleaned_data if action!='delete' else []
                 if action!='delete' and request.POST.get('editor_version')=='2':
-                    quoted=E.calculate(line_set.cleaned_data,pricing['rates'])
+                    quoted=Z.quote(line_set.cleaned_data,pricing) if h and reprice else E.calculate(line_set.cleaned_data,pricing['rates'])
+                    if h:returned=Z.confirm_return(quoted,request.POST,progress)
                     try: form.cleaned_data['Estimate']=form.fields['Estimate'].clean(quoted['total'])
                     except forms.ValidationError as exc: raise ValueError('Tạm tính vượt giới hạn lưu phiếu; kiểm tra số lượng và trọng lượng.') from exc
                     form.cleaned_data['Description']=O.pack_description(form.cleaned_data.get('PromiseDate'),form.raw_description,quoted['total'])
@@ -736,14 +927,21 @@ def popup(request, action, pk=None):
                     if receive_on_save and action != 'add' and not ctx['can_receive']:
                         raise ValueError('Phiếu hoặc tài khoản không đủ điều kiện thu cọc. Chọn Lưu phiếu.')
                 with SAVE_LOCK:
+                    if quoted:
+                        E.check_sample_conflicts(c.target,pk,quoted['lines'])
                     current = header(c, pk) if pk else None
+                    if current and action in ('edit','delete'):
+                        application.assert_unlinked(c,pk,header=current)
                     current_has_money = bool(current and (Decimal(current.get('CashPay') or 0) != 0 or Decimal(current.get('CardPay') or 0) != 0))
-                    if current_has_money and action != 'delete' and form.cleaned_data['TienCoc'] != Decimal(current['TienCoc']):
+                    if edit_unlocked:
+                        from .models import MoneyFlowSourceWrite
+                        if MoneyFlowSourceWrite.objects.filter(flow__source_type='gold_bill_deposit',flow__source_id=pk,status='pending').exists():raise ValueError('CK đang chờ ghi nguồn; hoàn tất đối soát trước khi sửa full.')
+                    if current_has_money and action != 'delete' and not edit_unlocked and form.cleaned_data['TienCoc'] != Decimal(current['TienCoc']):
                         raise ValueError('Không sửa đè tiền cọc đã ghi nhận. Cần xử lý bằng chứng từ thu/hoàn cọc.')
                     if action == 'delete' and ctx['xoa_can_pass']:
                         # GĐ chốt 11/09/2026: phiếu đã ghi tiền / đã có lịch sử vận hành thì XÓA phải qua Passcode
                         kiem_passcode(request, pk, ctx)
-                    if current_has_money and quoted is not None and any(form.cleaned_data[k]!=Decimal(current.get(column) or 0) for k,column in [('CashDeposit','CashPay'),('BankDeposit','CardPay')]):
+                    if current_has_money and not edit_unlocked and quoted is not None and any(form.cleaned_data[k]!=Decimal(current.get(column) or 0) for k,column in [('CashDeposit','CashPay'),('BankDeposit','CardPay')]):
                         raise ValueError('Không sửa phân bổ cọc đã ghi; cần chứng từ thu/hoàn riêng.')
                     try:
                         submitted = signing.loads(request.POST.get('token', ''), salt='datcoc', max_age=7200)
@@ -758,7 +956,7 @@ def popup(request, action, pk=None):
                         if local!=(latest.version if latest else 0): raise ValueError('Phiếu vừa được cập nhật tiến độ hoặc lịch hẹn. Mở lại trước khi sửa.')
                     if submitted != version(c, current):
                         raise ValueError('Dữ liệu hoặc đích kết nối đã thay đổi. Hãy đóng và mở lại phiếu.')
-                    if current and current['Status'] != 'W':
+                    if current and current['Status'] != 'W' and not edit_unlocked:
                         raise ValueError('Phiếu đã chuyển trạng thái; không thể sửa hoặc xóa.')
                     pu = pmv_user_for_web_user(request.user)
                     if not pu or not pu.shop_id:
@@ -776,42 +974,95 @@ def popup(request, action, pk=None):
                         # Token một lần được lưu bền trong MySQL, tránh gửi trùng phiếu mới.
                         from django.db import transaction
                         from apps.pos.models import DepositSubmission
+                        update_intent=None
+                        if h:
+                            from . import deposit_update_sync as U
+                            from .deposit_money import safe_data
+                            payload=U.make_payload(current,form.cleaned_data.get('PromiseDate'),form.cleaned_data['EmpID'],dict(form.fields['EmpID'].choices).get(form.cleaned_data['EmpID'],''),form.raw_description,progress,request.POST,
+                                requirements_html=form.cleaned_data['Requirements'],requirements_flags=flags(form.cleaned_data),username=request.user.username,local_version=state.version if state else 0,new_notes=progress_notes,
+                                pricing=E.index_samples({**pricing,'lines':quoted['lines']}) if quoted else None,quote_amount=str(quoted['total']) if quoted else None,
+                                sync_sample_photos=bool(quoted and request.POST.get('samples_version')),
+                                sync_finished=sync_finished or had_finished,returned_samples=returned if quoted else [],
+                                cash=str(form.cleaned_data.get('CashDeposit') or 0),bank=str(form.cleaned_data.get('BankDeposit') or 0))
+                            if edit_unlocked:
+                                payload['order_kind']=candidate.payment_plan['order_kind']
+                                if current_has_money and form.cleaned_data['TienCoc']<Decimal(current['TienCoc']):raise ValueError('Chỉ thu bổ sung; giảm cọc cần hoàn tiền riêng.')
+                                confirmed_bank=Decimal(current.get('CardPay') or 0)
+                                if total_entry:
+                                    if confirmed_bank!=form.cleaned_data['BankDeposit']:
+                                        raise ValueError('CK vừa thay đổi. Mở lại phiếu để kiểm tra.')
+                                    payload['auto_deposit_code']=bool(plan.get('auto_deposit_code') or
+                                        form.cleaned_data['TienCoc']>Decimal(current['TienCoc']))
+                                    if payload['auto_deposit_code'] and not plan.get('auto_deposit_code'):
+                                        payload['auto_deposit_since']=timezone.localdate().isoformat()
+                                    payload['declared_bank']=str(max(confirmed_bank,Decimal(plan.get('declared_bank') or 0)))
+                                if form.cleaned_data['BankDeposit']<confirmed_bank:raise ValueError('Không giảm CK đã đối soát.')
+                                payload['full_tender']={'cash':str(form.cleaned_data['TienCoc']-confirmed_bank),'bank':str(confirmed_bank),'direct':True}
+                            payload['desired']={**payload['desired'],'CustID':form.cleaned_data['CustID'],'TienCoc':str(form.cleaned_data['TienCoc']),'Description':form.cleaned_data['Description']}
+                        # Giữ token cùng yêu cầu UPDATE trong một giao dịch, sau khi dữ liệu hợp lệ.
                         with transaction.atomic():
                             token_hash = hashlib.sha256(request.POST['token'].encode()).hexdigest()
                             record, _ = DepositSubmission.objects.select_for_update().get_or_create(token=token_hash)
                             if record.completed:
                                 raise ValueError('Yêu cầu này đã được xử lý. Hãy đóng popup và tải lại danh sách.')
+                            if h:
+                                if U.pending(c.target,pk): raise ValueError('Lượt UPDATE trước chưa hoàn tất; kiểm tra đồng bộ trước khi sửa thêm.')
+                                update_intent=U.create(c,pk,request.POST['token'],safe_data(payload),prepared_photos,kind='full')
+                                DepositEvent.objects.create(target=c.target,trn_id=pk,action='update_requested',username=request.user.username,token='update-request-'+str(update_intent.pk),data={'sync':update_intent.pk,'passcode_confirmed':True,'progress':progress})
                             record.completed = True
                             record.save(update_fields=['completed'])
-                        # Khi kết nối có kết quả không chắc chắn, giữ token đã dùng để không tạo cọc hai lần.
-                        saved_pk=save(c, form.cleaned_data, save_lines, pu, current,
-                            contact_intent={'token':token_hash,'actor':request.user.username})
+                        try:
+                            saved_pk=save(c, form.cleaned_data, save_lines, pu, current,
+                                contact_intent={'token':token_hash,'actor':request.user.username},update_intent=update_intent)
+                        except Exception:
+                            if update_intent and U.release_unsent(update_intent, token_hash):
+                                update_intent=None
+                            raise
                         W.invalidate(c.target)
-                        from .deposit_models import DepositOrderState
-                        with transaction.atomic():
-                            state=DepositOrderState.objects.select_for_update().filter(target=c.target,trn_id=saved_pk).first()
-                            if not state:
-                                from .deposit_operations import base_state
-                                state=base_state(c,header(c,saved_pk),[O.item_info(i) for i in lines(c,saved_pk)])
-                            if state:
-                                progress_items=[O.item_info(i) for i in lines(c,saved_pk)]
-                                X.set_progress(state,progress,progress_items,request.user,ctx.get('work',{}),progress_notes)
-                                state.extra_notes=[]
-                                state.status='W'
-                                state.promise=form.cleaned_data.get('PromiseDate')
-                                state.employee_id=form.cleaned_data['EmpID']
-                                state.employee_name=dict(form.fields['EmpID'].choices).get(state.employee_id,'')
-                                if quoted is not None:
-                                    state.pricing={**pricing,'lines':quoted['lines']}
-                                    state.payment_plan={'cash':str(form.cleaned_data['CashDeposit']),'bank':str(form.cleaned_data['BankDeposit'])}
-                                    if state.quote_amount!=quoted['total']: state.quote_status='estimate'
-                                    state.quote_amount=quoted['total']
-                                state.version+=1
-                                P.save(state,prepared_photos,request.POST)
-                                X.finish_progress(state,request.user)
-                                DepositEvent.objects.create(target=c.target,trn_id=saved_pk,action='edit_info' if h else 'create',
-                                    username=request.user.username,token=hashlib.sha256((request.POST['token']+':info').encode()).hexdigest(),
-                                    data={'progress':progress,'passcode_confirmed':bool(edit_unlocked)})
+                        if update_intent:
+                            result=U.execute(update_intent.pk)
+                            from .deposit_messages import saved
+                            if result.status!='done':
+                                return saved('PMV đã nhận UPDATE; thông tin/ảnh đang chờ xác minh. '+result.message,'warning')
+                            if not receive_on_save:
+                                notice=dict(sample_pk=saved_pk,pricing=payload.get('pricing'),stage=Z.save_notice(request,progress))
+                                tender=payload.get('full_tender')
+                                if tender:
+                                    if plan.get('bank_status')=='review':
+                                        return saved(f'Đã cập nhật {saved_pk}. CK vẫn cần xác minh, chưa tự đối soát.', 'warning', **notice)
+                                    due=Decimal(payload.get('declared_bank',payload['bank']))-Decimal(tender['bank'])
+                                    if due>0:
+                                        from apps.pmv.money import money_vn
+                                        return saved(f'Đã cập nhật {saved_pk}. Chờ đối soát CK {money_vn(due)}.',**notice)
+                                return saved(f'Đã cập nhật {saved_pk} và đồng bộ thông tin.',**notice)
+                        else:
+                            from .deposit_models import DepositOrderState
+                            with transaction.atomic():
+                                state=DepositOrderState.objects.select_for_update().filter(target=c.target,trn_id=saved_pk).first()
+                                if not state:
+                                    from .deposit_operations import base_state
+                                    state=base_state(c,header(c,saved_pk),[O.item_info(i) for i in lines(c,saved_pk)])
+                                if state:
+                                    progress_items=[O.item_info(i) for i in lines(c,saved_pk)]
+                                    state.payment_plan={**state.payment_plan,**flags(form.cleaned_data)}
+                                    X.set_progress(state,progress,progress_items,request.user,ctx.get('work',{}),progress_notes)
+                                    state.extra_notes=[]
+                                    state.requirements_html=form.cleaned_data['Requirements']
+                                    state.status='W'
+                                    state.promise=form.cleaned_data.get('PromiseDate')
+                                    state.employee_id=form.cleaned_data['EmpID']
+                                    state.employee_name=dict(form.fields['EmpID'].choices).get(state.employee_id,'')
+                                    if quoted is not None:
+                                        state.pricing=E.index_samples({**pricing,'lines':quoted['lines']})
+                                        state.payment_plan={**state.payment_plan,'cash':str(form.cleaned_data['CashDeposit']),'bank':str(form.cleaned_data['BankDeposit'])}
+                                        if state.quote_amount!=quoted['total']: state.quote_status='estimate'
+                                        state.quote_amount=quoted['total']
+                                    state.version+=1
+                                    P.save(state,prepared_photos,request.POST,sync_samples=bool(quoted))
+                                    X.finish_progress(state,request.user)
+                                    DepositEvent.objects.create(target=c.target,trn_id=saved_pk,action='edit_info' if h else 'create',
+                                        username=request.user.username,token=hashlib.sha256((request.POST['token']+':info').encode()).hexdigest(),
+                                        data={'progress':progress,'passcode_confirmed':bool(edit_unlocked)})
                         if receive_on_save:
                             from . import deposit_money as F
                             actual=header(c,saved_pk)
@@ -820,7 +1071,8 @@ def popup(request, action, pk=None):
                                 bank=form.cleaned_data.get('BankDeposit') or Decimal(0),user_id=pu.user_id,till_id=pu.till_id,
                                 username=request.user.username,active_key=c.target+':'+saved_pk,token=hashlib.sha256((request.POST['token']+':receive').encode()).hexdigest(),
                                 evidence={'stamp':F.money_stamp(c,actual),'note':'Nhân viên xác nhận đã nhận tiền khi lưu phiếu',
-                                          'staff_confirmed': True, 'reconcile_later': True, 'money_policy': 'fixed_total_v1'})
+                                          'staff_confirmed': True, 'reconcile_later': True, 'money_policy': 'fixed_total_v1',
+                                          'auto_deposit_code':total_entry})
                             try:
                                 F.validate_operation(op,F.financial(c,saved_pk)); op.save(); F.log_event(op); op=F.execute(op)
                             except Exception:
@@ -829,7 +1081,13 @@ def popup(request, action, pk=None):
                                 from .deposit_messages import saved
                                 return saved('Đã lưu phiếu '+saved_pk+'. Thu cọc chưa hoàn tất; mở Chứng từ cọc để kiểm tra trước khi thu lại.','warning')
                             from .deposit_messages import saved
-                            return saved('Đã lưu phiếu. '+F.STATES[op.status]+': '+op.message,'success' if op.status=='done' else 'warning' if op.status=='queued' else 'error')
+                            notice=dict(sample_pk=saved_pk,pricing=quoted,stage=progress)
+                            if op.status=='done':
+                                from apps.pmv.money import money_vn
+                                declared=form.cleaned_data.get('BankDeposit')
+                                payment=f'Chờ đối soát CK {money_vn(declared)}.' if declared else 'Đã thu tiền mặt.'
+                                return saved(f'Đã lưu {saved_pk}. {payment}',**notice)
+                            return saved(f'Đã lưu {saved_pk}. {op.message}','warning' if op.status=='queued' else 'error',**notice)
                 W.invalidate(c.target)
                 response = HttpResponse('')
                 import json
@@ -838,12 +1096,15 @@ def popup(request, action, pk=None):
     except Http404:
         raise
     except signing.BadSignature:
-        ctx['error']='Phiên giá đã hết hạn hoặc thay đổi. Đóng và mở lại phiếu.'
+        ctx['error']='Phiên thao tác đã hết hạn hoặc không hợp lệ. Mở lại phiếu; nếu đã mở sửa bằng Passcode, cần xác nhận lại.'
     except ValueError as exc:
-        ctx['error'] = str(exc)
+        ctx['error'] = ('Yêu cầu UPDATE và ảnh đã được giữ; chưa xác minh PMV. ' if locals().get('update_intent') else '')+str(exc)
     except Exception:
         log.exception('Thao tác đặt cọc không thành công')
-        ctx['error'] = 'Không thể hoàn tất thao tác. Kiểm tra kết nối, quyền ghi và tải lại danh sách trước khi thử lại.'
+        if locals().get('update_intent'):
+            ctx['error']='Chưa xác minh kết quả UPDATE PMV. Yêu cầu và ảnh đã được giữ để phục hồi; tải lại phiếu, không lưu lại từ đầu.'
+        else:
+            ctx['error'] = 'Không thể hoàn tất thao tác. Kiểm tra kết nối, quyền ghi và tải lại danh sách trước khi thử lại.'
     if action == 'view' and request.GET.get('print') == '1':
         from . import deposit_print_layout as PL
         ctx['deposit_print_calibration'] = PL.css()
@@ -854,4 +1115,7 @@ def popup(request, action, pk=None):
         response['Cache-Control'] = 'private, no-store'
         response['X-Frame-Options'] = 'SAMEORIGIN'
         return response
+    submitted_form=ctx.get('form')
+    if submitted_form and 'Requirements' in getattr(submitted_form,'cleaned_data',{}):
+        ctx['requirements_html']=submitted_form.cleaned_data['Requirements']
     return render(request, 'pos/_dat_coc_popup.html', ctx)

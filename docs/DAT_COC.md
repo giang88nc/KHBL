@@ -1,4 +1,20 @@
-# Trang ĐẶT-CỌC — 11/09/2026
+# Trang ĐẶT-CỌC
+
+## Hướng dẫn vận hành hiện tại
+
+1. Danh sách đọc chung một bản dữ liệu KK trong tối đa 30 giây. Bấm **Làm mới** để đọc lại. Kiểm tra kho và chứng từ dùng dữ liệu mới trước khi cấn cọc.
+2. Nhập **Tiền cọc** một lần. Khi lưu, tổng mặc định là tiền mặt. Muốn tăng cọc, mở khóa bằng Passcode rồi nhập tổng mới hoặc bấm **Thu thêm**. Hệ thống cộng dồn CK đã xác minh, tiền mặt bằng tổng cọc trừ CK. Ví dụ đã nhận CK 1.000.000 ₫, nâng tổng lên 1.500.000 ₫ thì tạm tính TM 500.000 ₫. Khi khớp thêm 500.000 ₫ CK, TM về 0 ₫.
+   - Có thể [tạo QR bổ sung trên cùng phiếu](BANK_REFERENCE_SAME_DAY.md) hoặc chuyển vào tài khoản đang bật với nội dung có đúng một mã phiếu TDC. Tác vụ `reconcile_pawn_in --apply` theo dõi phiếu lập bằng ô tổng mới và phiếu cũ được tăng cọc từ ngày tăng. Mã QR số vẫn theo ngày phát hành. Kiểm tra nhật ký đối soát khi có nhiều mã, thiếu bằng chứng hoặc CK vượt tổng.
+3. **Cần xác minh** gồm cả phiếu đã kết thúc. Đối chiếu trạng thái kho, chứng từ thu và liên kết hóa đơn. Hóa đơn trùng khách, mã hàng và tiền cọc, lập từ ngày đặt trở đi, chỉ là gợi ý. Không tự cấn, sửa hoặc mở lại phiếu lịch sử. Phiếu đã dùng hoặc đang liên kết hóa đơn chỉ cho xem và in. Gỡ liên kết có xác nhận hoặc xóa hóa đơn đúng quy trình mới trả phiếu về Sẵn sàng.
+4. Bấm bộ đếm để xem đúng các phiếu trong phạm vi tìm kiếm. Ngày lọc là ngày hẹn. Tab **Đã áp dụng** gồm cả phiếu hoàn thành không có hóa đơn, xếp theo ngày sử dụng gần nhất. Bộ đếm **Mã có sẵn** đếm mã riêng biệt đã bán hoặc xuất khỏi KK trong nhóm phiếu đang theo dõi.
+5. Popup hiển thị phần CK đã xác minh và còn chờ. Khi đang lưu, chờ phản hồi trước khi đóng. Nếu hệ thống chưa xác định kết quả ghi, kiểm tra đồng bộ trên phiếu trước khi thao tác tiếp.
+6. Kiểm hàng theo mã phiếu. Món đặt riêng không có mã KK được ghi nhận theo lần quét. Clear All chỉ xóa các dấu kiểm trong danh sách. Tab **THÔNG BÁO** giám sát lịch gửi. Khi lập lịch mới, hệ thống kiểm tra lại phiếu, loại phiếu nghi vấn và tránh gửi trùng.
+
+7. Quét **Hàng mẫu** trên dòng hàng đặt. Mã còn trong kho KK và chưa được giữ trên phiếu khác sẽ tự chọn **Giữ mẫu**. Lưu phiếu để ghi nhận. Tab **Đang giữ mẫu** ưu tiên mẫu cần trả, kể cả phiếu đã hủy. Bấm mã phiếu để xem hoặc **Trả kho** sau khi nhận lại mẫu thật. Dấu giữ mẫu tách riêng với kiểm kê và không làm thay đổi tồn kho.
+
+## Nhật ký các phiên bản từ 11/09/2026
+
+Các ghi chú bên dưới ghi nhận quy trình theo từng thời điểm. Khi có khác biệt, dùng hướng dẫn hiện tại ở trên.
 
 Đường dẫn: `/banle/dat-coc/`. Django + HTMX, icon SVG riêng trên topbar;
 thêm/xem/sửa/xóa đều qua popup, thông báo toast, giữ bộ lọc khi làm mới.
@@ -332,3 +348,218 @@ DANH SÁCH / Phiếu mới / Đang đặt / Hàng sẵn sàng dùng start–end 
 ### 13/09/2026 — Sửa Phiếu mới theo tiến độ
 
 Yêu cầu mới thay quy tắc theo ngày lập: tab new lấy waiting + new (cùng nhãn Đơn mới), kể cả phiếu cũ từ Mobile và webapp. Không lấy phiếu đã chuyển tiến độ khác dù lập hôm nay. Đối chiếu thực tế không bộ lọc: Danh sách 75 = Đơn mới 33 + Đang đặt 1 + Hàng sẵn sàng 41; 51 kiểm thử liên quan đạt, gồm ma trận toàn bộ tiến độ và khoảng ngày hẹn trên cả 4 tab. THÔNG BÁO dùng logic gợi ý riêng.
+
+
+### 07/10/2026 — Thu gọn giao diện danh sách
+
+Khoảng cách trang / header / filter / footer / bảng 2–5px. Bảng phiếu tách Tiến độ, Ngày hẹn, Đối soát và Chứng từ/Hóa đơn thành cột riêng (10 cột); từng ô có tối đa 2 dòng 16px, ellipsis với title giữ nội dung dài, XEM/SỬA/XÓA ở cột cuối cố định. Mã chứng từ và các liên kết hóa đơn vẫn hiển thị, không bỏ dữ liệu. Dòng phiếu khoảng 40–41px; màn nhỏ cuộn ngang trong bảng, footer thu gọn riêng trang Đặt cọc. Kiểm tra bố cục bằng 30 phiếu giả có nội dung dài/nhiều liên kết ở 1280px và 390px, kiểm tra trạng thái rỗng; 25 tests.test_deposits đạt. Không sửa logic phiếu hoặc dữ liệu thật.
+
+
+### 07/10/2026 — Tab THÔNG BÁO: sổ ZNS hàng đặt
+- Đọc trực tiếp `khj_bl.zalo_messages`, nguồn `source_type=khbl_deposit` (nhãn hàng đặt); không dùng hàng đợi DepositMessage cũ.
+- d1/d2 mặc định hôm nay; lọc ngày tạo tin theo giờ Việt Nam, bao gồm cả ngày cuối. Trống một đầu là khoảng mở; trống cả hai xem tất cả. Trạng thái mặc định tất cả, bao gồm tin hủy. Tìm mã phiếu hoặc SĐT.
+- Bảng tối đa hai dòng mỗi ô, spacing 2–5px; badge từng trạng thái ZNS; XEM tái sử dụng thẻ tin đang có. Soạn/tạo SMS tiếp tục dùng popup GỬI SMS.
+- Kiểm thử mới 4/4 qua; bộ SMS cũ 8/9 qua, một fixture thiếu request.session trong context processor, không liên quan truy vấn mới.
+
+- Cập nhật: THÔNG BÁO là màn giám sát lịch gửi, d1/d2 lọc `scheduled_at` (không theo ngày tạo). Trạng thái kết hợp bộ nhãn chuẩn với mọi giá trị thực tế của `zalo_messages.status` nguồn hàng đặt; input `key` tìm mã phiếu/SĐT; nút Cập nhật giữ bộ lọc và trang đang xem.
+
+### 07/10/2026 — Phiếu ĐẶT trong HÓA ĐƠN
+- `hoa_don_loc` UNION thêm TRN_DATCOC theo cùng nguồn KK/HIST và ngày tạo phiếu, cùng bộ lọc nhân viên/khách/loại/trạng thái. TrnID là số phiếu cọc; BillCode liên kết không thay mã phiếu.
+- KPI ĐẶT: SL và tổng TienCoc phiếu không hủy; tổng SL bao gồm ĐẶT.
+- Ghi chú KPI: tiền vào/ra, tách CashPay/CardPay của các chứng từ đã thu/chi. THÂU và hóa đơn âm là tiền ra; hóa đơn chỉ tính tiền sau trừ cọc, không cộng TienCoc lần nữa. Phiếu nháp/hủy không tính dòng tiền. Đây là thống kê chứng từ theo bộ lọc, không phải sổ hoàn cọc hoặc giao dịch ngân hàng.
+- Nút Xem ĐẶT mở popup phiếu cọc, không đi vào thao tác hủy hóa đơn bán/thâu.
+- Truy vấn read-only KK ngày 07/10 trả 165 dòng gồm 3 DAT. 3 kiểm thử mới đạt; bộ invoice_display cũ 5/6 đạt, một fixture thiếu request.session. Giới hạn TOP500 hiện hữu vẫn áp dụng.
+
+
+### 12/10/2026 — Ba trạng thái độc lập và rà soát hiệu năng
+Xem `DAT_COC_AUDIT_20261012.md` cho quy tắc đã duyệt, đo read-only, kiểm thử, phạm vi và quy trình. UI desktop 2–5px; không thêm chế độ mobile.
+
+
+### 12/10/2026 — UPDATE có phục hồi
+Xem `DAT_COC_UPDATE_SYNC_20261012.md`: nguồn metadata thống nhất, gateway thông tin hẹp, intent/ảnh bền cho UPDATE, readback phục hồi và popup phản hồi rõ trạng thái. Phạm vi outbox là sửa phiếu; luồng tạo mới không đổi.
+
+
+### 12/10/2026 — Tab Đã áp dụng / filter Tiến độ
+- Tab applied trước notifications, chỉ phiếu được xác nhận áp dụng hoặc có trạng thái cọc C + liên kết HĐ đã chốt. Không dựa riêng fulfilment legacy applied.
+- Filter progress thay Công việc trên UI; ánh xạ waiting/new thành Đơn mới, applied thành Hoàn thành. Lọc trong phạm vi tab; ngày hẹn start/end vẫn áp dụng. quick cũ giữ hidden để các badge KPI giữ hành vi.
+- Chuyển tab/reset xóa progress để không mang điều kiện mâu thuẫn sang tab mới. 42 test workspace/deposits đạt.
+
+
+### 12/10/2026 — Hoàn thành = đã sử dụng; xác nhận HĐ nhận cả IN v2
+- Theo quy tắc mới: tab Đã áp dụng gồm delivered/applied và phiếu có bằng chứng áp dụng HĐ đã xác nhận. Hoàn thành không có HĐ: badge Đã sử dụng; có HĐ đã xác nhận: Đã áp dụng + mã HĐ. Không gán HĐ cho phiếu chỉ hoàn thành thủ công.
+- Snapshot bổ sung bằng chứng IN v2 theo lô (flow + source_write applied khớp tổng/TM/CK + tổng bank_receipts applied). W.prepare dùng nguồn này hoặc quỹ két để xác nhận áp dụng, vẫn giữ đối chiếu khách/tổng liên kết/trạng thái và xác nhận quỹ HĐ.
+- Chỉ phiếu Sẵn sàng còn được chọn áp dụng mới; Hoàn thành là đã dùng, chặn dùng lại ở server và ẩn nút cấn trong popup. Đọc lại HĐ đã chốt vẫn idempotent. NV chủ động đổi tiến độ theo quyền hiện hữu; không sửa chứng từ/tiền.
+- Đối chiếu read-only: 425 phiếu trong tab, 40 có HĐ xác nhận, 385 hoàn thành không có HĐ; 0 badge Chưa áp dụng và 0 trường hợp chờ xác minh trong tab ở lần đo. 9 phiếu IN v2 trước đây sai badge đã được nhận đúng.
+
+
+### 12/10/2026 — Ngày giờ và Thanh toán trên DS
+- Dòng dưới Tiến độ thay tỷ lệ món bằng thời điểm cập nhật (nhật ký thay đổi thực hoặc TrnDateTime_Upd PMV, lấy mới nhất); không dùng updated_at do job polling có thể thay thời điểm dù phiếu không đổi.
+- Phiếu/ngày giờ đặt hiển thị TrnDate + TrnTime. Thanh toán ghi Đã thu TM/CK/TM + CK theo CashPay/CardPay; CK chưa khớp vẫn Chờ đối soát CK. Dòng dưới hiển thị phân bổ TM/CK, chi tiết đối soát trong tooltip. Giữ hai dòng/ô và spacing 2–5px.
+
+
+### 12/10/2026 — Theo dõi và màu dòng phụ
+- Cột Phụ trách / Theo dõi thay tên việc tiếp theo. Dòng phụ: ngày/timestamp tím, SĐT xanh dương, đã thu/HĐ xác nhận xanh lá, chờ đối soát/cần liên hệ vàng nâu, quá hẹn/nhắc lại đỏ, thông tin lịch sử xám. Hover nhẹ, giữ 2 dòng và spacing 2–5px, tắt transition nếu prefers-reduced-motion.
+- Read-only kiểm tra 1 shipping: TRC260913000001, nhật ký NV ready→shipping 27/09/2026; PMV W, chưa liên kết HĐ. Không tự đổi phiếu thật sang hoàn thành.
+
+
+### 12/10/2026 — Mã có sẵn / lịch gửi / popup UPSERT
+- Tab stock giữa Hàng sẵn sàng và Đã áp dụng; mỗi mã stock có một dòng, loại bỏ Khách đặt. Hiển thị trạng thái trực tiếp T_PRODUCT KK theo lô tối đa 500 mã/truy vấn; không dùng cache kho. I Trong kho / O Đã xuất / S Đã bán; mã thiếu đánh dấu rõ. Có filter I/O/S, ngày hẹn/tiến độ, tìm mã/phiếu/khách, nhiều phiếu chung mã có menu XEM.
+- Theo dõi đọc zalo_messages nguồn khbl_deposit, chỉ sent/delivered/seen. Hiện ngày sent_at và Nhắc lần n (nhacN lấy mức ghi trên tin; tin sẵn sàng dùng số tin thành công). Không dùng Description.zalo hoặc scheduled_at để giả làm ngày đã gửi. Không có tin: Chưa có tin đã gửi. Lịch gọi lại đến hạn vẫn ưu tiên.
+- Popup UPSERT spacing 2–6px ở body/header/footer, các section, form, row sản phẩm, totals, ảnh/ghi chú; không giảm kích thước ảnh hoặc thêm chế độ mobile.
+- Kiểm tra read-only: 180 mã có sẵn trong các phiếu; trang đầu I=3/O=9/S=18; server khoảng 439ms cho mẫu đo. 27 phiếu có tin đã gửi. Không tạo/sửa phiếu, hàng hoặc gửi tin trong QA.
+
+
+### Mã có sẵn: mã hoàn thành trở lại kho (12/10/2026)
+- Kho KK đổi nhãn thành Trạng thái; mở tab và Đặt lại mặc định I. Chọn Tất cả vẫn giữ lựa chọn rỗng.
+- Mã I liên quan phiếu Hoàn thành (delivered/applied) hiển thị đỏ gạch ngang, Chưa đặt / lịch sử khi không có phiếu còn hoạt động giữ mã.
+- Đối chiếu phiếu hoạt động trước bộ lọc ngày/tiến độ; tránh xem mã là tự do chỉ vì phiếu đang giữ bị ẩn. Ưu tiên phiếu hoạt động khi mã có nhiều phiếu.
+- Chỉ thay hiển thị; không UPDATE T_PRODUCT hay tiền cọc. Kiểm thử 27 test stock/workspace và node --check đạt.
+
+
+### Mã có sẵn: danh sách và thống kê desktop (12/10/2026)
+- Hai cột 60% danh sách / 40% thống kê; cuộn riêng, khoảng cách 3–5px; danh sách 50 mã mỗi trang.
+- Thống kê theo GoldCode và nhóm hàng I_PRODUCT_GROUP qua T_PRODUCT.GroupID, đọc cùng truy vấn trạng thái KK.
+- Tính trên toàn bộ kết quả đã lọc trước phân trang, mỗi mã SP duy nhất tính một lần. Có tổng SL, số đang đặt và số hoàn thành đã trả kho; không cộng trùng do nhiều phiếu cùng mã.
+- 29 test stock/workspace đạt, join thực tế KK thành công; không thay đổi phiếu hoặc tồn kho.
+
+
+### Thống kê chi tiết Section (12/10/2026)
+- Bảng nhóm tổng được thay bằng chi tiết theo T_PRODUCT.SectionID, lấy tên từ T_SECTION.SectionName. Ví dụ BÔNG 18K / BÔNG 24K / BÔNG 9999.
+- Gom theo ID, không gom nhầm các section trùng tên; sắp xếp theo SectionName rồi ID. Hover tên xem SectionID; dữ liệu thiếu khu vực hiển thị Chưa phân khu.
+- Giữ thống kê loại vàng, số đang đặt / trả kho, tổng toàn bộ kết quả lọc trước phân trang 50 SP; bố cục 60/40 giữ nguyên.
+- 31 kiểm thử đạt; truy vấn KK thực tế xác nhận thành công, không ghi dữ liệu nghiệp vụ.
+
+- Cập nhật thứ tự chi tiết: GoldCode → SectionName → SectionID; nhóm theo GoldCode + SectionID để không gộp khác loại vàng. Hiển thị GoldCode cùng tên section (12/10/2026).
+
+
+### Popup Kiểm hàng (12/10/2026)
+- Nút Kiểm hàng trước Gửi SMS. Máy quét barcode/QR nhập mã + Enter, hoặc nhập tay; hàng đợi quét liên tiếp, không thêm trùng.
+- Endpoint GET có quyền DAT_COC/can_view, đọc đúng mã trong các phiếu đặt và tồn kho KK, không giới hạn trạng thái I hay bộ lọc danh sách. Mã không có trên phiếu/KK không thêm; lỗi kết nối và timeout báo rõ.
+- Hiển thị sản phẩm, vàng/Section, trạng thái KK, phiếu/tiến độ. X bỏ một dòng khỏi danh sách kiểm; chỉ tồn tại trong popup, không ghi/xóa SP, phiếu hoặc thay tiến độ.
+- Dùng quy tắc kiểm tra mã thật của scan-qr-code-image; luồng máy quét bàn phím không yêu cầu bộ giải mã ảnh.
+- 34 kiểm thử stock/workspace và node --check đạt.
+
+
+### Kiểm hàng theo mã PHIẾU (12/10/2026, thay luồng scan SP)
+- Quét mã phiếu → đọc header/chi tiết trực tiếp KK → đánh dấu checked tất cả món trong phiếu, gồm món Khách đặt. DS popup hiển thị đủ mã/tên/vàng/size/phiếu/checked; không tự xác nhận xuất kho/giao hàng/tiến độ.
+- Checked lưu MySQL DepositStockCheck theo target + TrnID, khóa fingerprint từng TrnDTID và nội dung chi tiết. Món bị đổi mã/tên/loại/SL/size/note không kế thừa dấu kiểm cũ. GET chỉ đọc, POST xác thực DAT_COC/can_edit + CSRF mới ghi; nhật ký DepositEvent cho check/uncheck/clear.
+- X bỏ dấu checked của một món, vẫn giữ món trong DS phiếu. Footer Clear All bỏ dấu kiểm tất cả phiếu hiện có trong DS popup; không xóa SP, phiếu, tiền cọc hoặc checked phiếu ngoài DS này.
+- Đếm checked/tổng SP, badge và nền xanh; hàng đợi quét phiếu liên tiếp; quét lại cùng phiếu tải các món hiện tại và checked lại. Không có ghi PMV.
+- Migration 0062_deposit_stock_check tạo bảng độc lập; 39 kiểm thử và node --check đạt.
+
+
+### Kiểm hàng dùng dấu KK.PCheck (12/10/2026, thay nguồn checked MySQL)
+- Theo yêu cầu trực tiếp của GĐ: scan phiếu đặt → mã SP thực có trong phiếu → gateway ghi T_PRODUCT.PCheck='X'. X từng món / Clear All danh sách hiện tại ghi PCheck=NULL. Món Khách đặt không có T_PRODUCT nên không đánh checked.
+- Checked là dấu chung theo ProductCode trên KK; gỡ một mã sẽ phản ánh mọi phiếu có mã đó. Cột Đã kiểm trong Mã có sẵn đọc trực tiếp PCheck=X (✔️), còn lại –; mutation xong refresh danh sách.
+- Gateway pmv_product_pcheck chỉ nhận X/NULL, danh sách mã cụ thể tối đa 10.000, chốt PMV_GHI_KK + pmv_write_lock, transaction khóa mã, update theo ProductID, đọc lại trước commit; lỗi rollback toàn bộ. Không UPDATE Status, TL, Check_SL, tiền hoặc tiến độ.
+- Khảo sát KK: PCheck varchar(1) nullable, T_PRODUCT không có trigger. Proc T_PRODUCT_Upd_CheckProductCode_API còn sửa Check_SL và giới hạn loại SP, không đáp ứng yêu cầu chỉ ghi PCheck; dùng gateway phạm vi nhỏ được GĐ yêu cầu trực tiếp. Không nới pmv_read/admin allowlist.
+- Checked MySQL DepositStockCheck cũ không còn là nguồn đọc/ghi; giữ bảng cũ, không tự chuyển dấu kiểm sang KK. MySQL chỉ lưu nhật ký hành động.
+- Sandbox đã kiểm chứng X → NULL, so sánh Status/TL/GoldCode/SectionID/Check_SL nguyên trạng, khôi phục bản ghi ban đầu. 42 kiểm thử đạt; không ghi KK thật để QA.
+
+
+### Tải lại danh sách đã kiểm khi mở popup (12/10/2026)
+- Popup tự gọi GET đã-kiểm, đọc trực tiếp KK: mã SP có PCheck=X và xuất hiện trong TRN_DATCOC_DT có phiếu chính TRN_DATCOC. Không lấy các mã kiểm kho không thuộc phiếu đặt; không lọc tiến độ/ngày của tab bên ngoài.
+- Giữ liên kết từng món với phiếu/khách, khóa món đồng nhất để X reset đúng SP. Mở popup chỉ đọc, không UPDATE PCheck. Tải xong mới thực hiện thao tác quét đang chờ, tránh đè trạng thái mới bằng dữ liệu tải cũ.
+- Clear All hoạt động với cả phiếu tải lại và phiếu vừa quét. DS ID gửi bằng JSON trong một trường để không vượt giới hạn số field khi có nhiều phiếu; server vẫn phân giải SP từ phiếu.
+- 45 kiểm thử stock/workspace/check đạt, node --check đạt.
+
+
+### Sửa Clear All theo đúng mã đang hiển thị (12/10/2026)
+- Lỗi cũ: backend mở rộng từ phiếu trong DS sang tất cả mã của phiếu; mã cũ ngoài DS không còn trên KK làm gateway rollback toàn lượt.
+- Mới: UI gửi các cặp phiếu/mã SP đang hiển thị. Backend kiểm chứng cặp thuộc TRN_DATCOC_DT, chỉ đưa chính các mã đó về PCheck=NULL qua gateway, không thêm mã khác từ phiếu.
+- Thành công KK mới xóa toàn bộ dòng/phiếu trong popup, về 0/0 và refresh cột Đã kiểm; lỗi giữ DS và báo lý do. Client cũ gửi receipt_ids bị từ chối, yêu cầu tải lại trang thay vì báo thành công sai.
+- 47 kiểm thử, gồm mã thiếu ngoài DS, mã không thuộc phiếu, payload sai và rollback gateway. Không thực hiện bulk-clear KK thật khi QA.
+
+
+### Popup Sửa: mở khóa món và nội dung yêu cầu (12/10/2026)
+- Nút 🔓 Sửa chuyển vào đầu hàng nút mục 03, trước Hàng sẵn. Dùng legend đầu của fieldset để nút PASSCODE vẫn nhận click khi phần món đang disabled; Hàng sẵn/Hàng đặt có disabled riêng đến khi grant hợp lệ.
+- Grant cũ vẫn ràng buộc user/session/token/phiếu và hết hạn 10 phút. Sau mở khóa bật khách/điện thoại/DS món/Requirements; thêm/xóa món theo luồng full UPDATE vendor + outbox hiện có. Giữ khóa PMV Status!=W và tài chính đã ghi; đang chờ GĐ chốt semantics điều chỉnh cọc đã thu hay chứng từ chênh lệch, chưa bỏ guard tiền.
+- Mục 04 Nội dung phiếu đặt chia 3 cột đều: tổng vàng / nội dung yêu cầu / tiền cọc. Spacing 2–6px desktop. Popup XEM cũng hiển thị nội dung yêu cầu trong bố cục tương ứng.
+- Rich text: xuống dòng, đậm/nghiêng/gạch chân, danh sách số/chấm, biểu tượng. Lưu gold_bill.requirements_html tối đa 20.000 ký tự, không lẫn lịch sử Description của KK. Paste văn bản thuần; server chỉ giữ tag định dạng, bỏ script/thuộc tính/ảnh/iframe; không render HTML POST chưa làm sạch.
+- Field bị khóa trong sửa thường; mở PASSCODE mới thay nội dung. Nội dung được giữ trong intent full UPDATE để phục hồi sau mất kết nối. Lập phiếu mới lưu cùng state.
+- Migration 0063 thêm TextField DEFAULT rỗng; 55 kiểm thử editing/outbox/deposits/requirements đạt, JS syntax đạt.
+
+
+### Full edit theo PASSCODE riêng và cọc bổ sung (12/10/2026)
+- Mọi tài khoản có quyền xem DAT_COC có thể mở popup Sửa và nhận grant full bằng PASSCODE riêng, kể cả can_edit=False. Chưa có mã riêng thì hướng dẫn đặt mã; không dùng passcode chung/env. Grant vẫn ràng user/session/form/phiếu, hạn 10 phút. Sửa thường không grant vẫn cần can_edit; thêm/xóa phiếu giữ quyền cũ.
+- Gateway pmv_deposit_full_update khóa header, kiểm snapshot, trigger, quỹ và liên kết. Gọi TRN_DATCOC_Upd vendor trong transaction, đưa W tạm nội bộ và trả trạng thái ban đầu W/R/P/C trước commit. Xác minh tiền/Status; lỗi rollback cả nội dung và tiền. Không mở full với D/hủy, không thay tiền/khách khi đang áp dụng hóa đơn.
+- Phiếu trực tiếp không có quỹ PMV: cho tăng tổng cọc; giữ CardPay đã đối soát, khoản tăng mặc định vào CashPay chờ CK xác minh theo quy tắc cố định tổng trước đây. Không giảm tiền đã thu hay CK đã xác nhận; giảm cọc dùng hoàn riêng.
+- Thêm ＋ Thu thêm: nhập khoản TM/CK mới rồi cộng vào tổng lũy kế của form, Lưu mới ghi. Giữ declared_bank để khoản CK dự kiến không mất khi mở lại; Requirements/full DT vẫn qua outbox.
+- UPDATE và tiền trong cùng transaction KK; intent có full_tender, đọc lại CashPay/CardPay trước đồng bộ state, proof tiền mặt của khoản bổ sung được giữ cùng transaction MySQL. Không tạo BankReceipt giả; chỉ công nhận CK bằng chứng thật.
+- Dòng tiền DEPOSIT dùng TrnID làm mã nội dung CK, snapshot/allocate khóa TrnID thay vì BillCode có thể đã gắn HĐ hoặc NULL. Một phiếu có nhiều BankReceipt, lấy tổng, chống dùng trùng notification/identity. Cho đối soát nhiều ngày cho phiếu trực tiếp; Retail/KHCD giữ giới hạn riêng.
+- Nếu phiếu có quỹ PMV cũ, tăng tổng bị chặn trước tạo intent; đang chờ GĐ chốt ghi quỹ khoản tăng theo ngày thu hay chỉ đổi tiền trên phiếu. CK khác ngày của quỹ cũ cũng giữ chặn để không lệch quỹ. Nhận thêm quyết định sẽ nối nốt, không tự đảo quỹ cũ.
+- 111 kiểm thử phần full/outbox/deposits/stock/check và CK cọc + retail allocate đạt. Sandbox R full/vendor/tăng tiền và cumulative allocate theo TrnID đã thử rollback, header/DT nguyên trạng. Không chỉnh tiền phiếu thật để QA.
+- Bộ test QR-history rộng còn lỗi fixture/tình trạng cũ (duplicate QR, context DB và nhận dạng mã lịch sử); không sửa các phần ngoài phạm vi. File logs/deposit-full-add-tests.log giữ kết quả, không gọi đó là bộ đạt.
+
+
+### Chốt bổ sung cọc và CK qua nhiều ngày (12/10/2026)
+
+- Quyết định mới thay thế mục chờ chốt sổ quỹ cũ ở trên: phiếu chưa liên kết HĐ PMV được sửa full bằng PASSCODE riêng và tăng tổng cọc. Không đổi chứng từ hoặc sổ quỹ lịch sử; ghi trực tiếp tổng/phân bổ trên TRN_DATCOC theo luồng IN v2 đã chốt.
+- Có liên kết TRN_RT_BUYSELL_DatCoc hoặc TRN_RT_CHANGE_DatCoc: khóa sửa toàn phiếu, mở khóa và ghi phân bổ CK. Kiểm tra lại dưới khóa MSSQL trước khi ghi để chặn biểu mẫu cũ mở trước lúc áp dụng HĐ.
+- Ví dụ: CardPay đã xác minh 1.000.000; thu bổ sung 500.000 → TienCoc 1.500.000, giữ CardPay 1.000.000 và CashPay 500.000 trong khi chờ CK. Khi nhận chứng từ mới 500.000 có cùng mã TDC: CardPay 1.500.000, CashPay 0. Các giao dịch cũ không tính lại.
+- Job reconcile_pawn_in tiếp tục quét phiếu cọc ngày cũ còn CashPay > 0 dù QR đã success. Hóa đơn bán/cầm đồ giữ cửa sổ cũ. Tổng CK vượt TienCoc vẫn đưa kiểm tra, không tự tăng tổng phiếu.
+- Chuyển bằng chứng bank_reconcile cũ khi có operation done, fingerprint ngân hàng nguyên vẹn, is_check và tổng bằng chứng khớp CardPay. Không suy đoán tiền đã nhận từ riêng số CardPay. Phiếu thiếu/hỏng bằng chứng yêu cầu đối chiếu, không giảm tiền CK cũ.
+- Khi full update, chuyển quyền đối soát sang IN v2 và tắt reconcile_enabled của bộ cũ. QR cũ cùng mã phiếu và tài khoản nhận vẫn được dùng để đối soát khoản mới.
+- Kiểm chứng sandbox: vendor UPDATE và phân bổ theo TrnID chạy transaction rollback, header/DT/sổ quỹ gốc còn nguyên; không sửa tiền production để kiểm thử.
+
+
+### Bộ lọc popup GỬI SMS (12/10/2026)
+
+Tiến độ luôn ready/Hàng sẵn sàng. Mức nhắc mặc định Tất cả, gồm san_sang/nhac1/nhac2/nhac3 theo xet_lich; lọc từng mức bằng so khớp chính xác mức đang tới hạn. Loại phiếu vừa có tin còn hiệu lực trong 10 ngày hoặc đã xử lý mức cao nhất hiện tại. Bỏ bộ lọc ngày đặt và lựa chọn tiến độ khác; tham số cũ không mở rộng phạm vi. Tìm theo mã phiếu, khách, SĐT; giữ mức nhắc khi tạo/xóa tin. Khi tạo kiểm tra lại tiến độ/mức đang tới hạn. Khoảng cách popup 2–5px; 13 kiểm thử lịch nhắc, filter, render và xếp hàng đạt trên SQLite riêng, không gửi tin thật.
+
+Chốt mốc ngày hẹn của SMS: Thông báo sẵn sàng chỉ khi 0 <= today - PromiseDate < 10. Nhắc 1: 10–19; Nhắc 2: 20–29; Nhắc 3: >=30. Phiếu ngày hẹn > today hiện badge Chưa đến ngày hẹn, nền đỏ nhạt trong Tất cả, vẫn cho chọn tạo SMS chủ động ở mức san_sang nếu tiến độ ready và SĐT hợp lệ. Bộ lọc mức san_sang vẫn chỉ lấy 0–9 ngày; thao tác gửi trước hẹn vẫn kiểm chống trùng và giới hạn 10 ngày. Thiếu ngày hẹn không đề xuất. Quy tắc ẩn sau tin/chống trùng giữ nguyên. 15 kiểm thử SMS đạt, gồm mốc -1/0/9/10/19/20/29/30 và render trạng thái chưa đến hẹn.
+
+
+### Loại phiếu và tự sẵn sàng khi lập mới (12/10/2026)
+
+Phiếu mới có toàn bộ món Mode=stock tự chọn Progress=ready ở UI và server trước khi lưu. Phiếu có ít nhất một món đặt (JSON ProductDesc có mã Khách đặt) là phiếu đặt; loại mặc định Đặt hàng, tiến độ crafting phân loại Thợ làm, ordering phân loại Đặt hàng. Giữ nguồn công việc gần nhất trong gold_bill.payment_plan.order_kind qua bước ready/delivered/applied và qua outbox sửa full; không thay bill_kind=deposit. Phiếu cũ chưa có khóa dùng audit create/edit_info/progress gần nhất đặt/thợ theo lô, không sửa dữ liệu cũ hàng loạt. Toàn hàng stock luôn loại Hàng sẵn dù trước đó từng đi qua thợ. DS CHỌN trong popup GỬI SMS thêm cột Loại ngay trước Hẹn. Không thay thuật toán ngày hẹn/mức nhắc/đối soát tiền.
+
+
+### UPSERT: header món và mẫu yêu cầu (13/10/2026)
+
+Danh sách món có một header sticky trong vùng cuộn desktop; nhãn của từng input vẫn giữ cho accessibility nhưng ẩn thị giác. Hàng sẵn: nút/nền xanh; hàng đặt: nút/nền vàng cam. Khoảng cách 2–5px. Không đổi truy vấn xác minh mã/tính tiền.
+
+Nội dung yêu cầu có checkbox bật nhập/lưu, radio Nhẫn cặp/Khác. Mẫu Nhẫn cặp: Đặt 2 nhẫn giống y mẫu / Yêu cầu / Ni / khắc tên; mẫu Khác: Yêu cầu. Dùng rich text đã sanitize; bỏ checkbox thì server xóa nội dung khỏi giá trị lưu, không tin riêng việc khóa input ở trình duyệt. Phiếu cũ sửa checkbox/mẫu/nội dung phải qua PASSCODE như sửa full. Editor phiên cũ không có requirements_version=2 vẫn được tương thích.
+
+Cờ requirements_enabled/requirements_template/document_type nằm trong gold_bill.payment_plan, nội dung trong requirements_html. Có món hàng đặt hoặc bật yêu cầu thì document_type=order; toàn hàng sẵn và không bật yêu cầu là deposit (Phiếu cọc). Loại Đặt hàng/Thợ làm giữ nguồn tiến độ gần nhất. Toàn hàng sẵn có bật yêu cầu không tự ép sang ready khi lập mới. Cờ được mang qua outbox UPDATE cùng ảnh/nội dung, không thêm bảng/cột PMV.
+
+Tinh chỉnh UPSERT 13/10: nhãn tiến độ new/waiting đổi Phiếu mới. Loại vàng hàng đặt mới chọn 610/980/9999 nhưng value lưu PMV giữ 18K/24K/N9999; mã khác từ hàng kho/phiếu cũ giữ nguyên. Bỏ hướng dẫn Bấm + Hàng sẵn hoặc + Hàng đặt để thêm món. Checkbox yêu cầu sát tiêu đề, radio Nhẫn cặp chọn sẵn khi lập mới; vẫn giữ mẫu đã lưu của phiếu cũ.
+
+Tab Mã có sẵn mặc định progress=open: waiting/new, ordering, crafting, ready (Phiếu mới/Đang đặt/Thợ làm/Sẵn sàng). Danh sách mã và thống kê cùng dùng tập mã sau lọc tiến độ/ngày hẹn/kho/từ khóa; thống kê toàn bộ kết quả trước phân trang. Đang giao/giao một phần/hoàn thành/đã áp dụng/hủy loại khỏi mặc định. Chuyển tab hoặc Đặt lại tự chọn open và kho I. Lựa chọn tiến độ khác/Tất cả rõ ràng vẫn xem được lịch sử; giữ phép đối chiếu toàn bộ mã đang giữ để không trả kho nhầm.
+
+Chốt mới tab Mã có sẵn: inventory mặc định rỗng/Tất cả (thay mặc định I trước đó), khi chuyển tab hoặc Đặt lại. Giữ nhóm tiến độ open bốn mức. Cả bảng mã và thống kê cùng lọc kho I/O/S trước phân trang. Tiến độ có badge CSS theo khóa new/ordering/crafting/ready và các trạng thái lịch sử; tooltip kèm tiến độ mọi phiếu nếu mã có nhiều tham chiếu.
+
+
+### Phiếu in: mô tả hàng đặt và lưu ý khách (13/10/2026)
+
+Phần giao khách có khối Mô tả hàng đặt từ requirements_html đã sanitize nếu có và khối LƯU Ý theo đúng văn bản GĐ cung cấp (hiệu lực 30 ngày từ ngày lập, quá hạn không tiếp tục giao dịch không hoàn cọc; giá trị hàng hóa theo thực tế lúc hoàn tất). Hai khối đặt trước footer.customer-reminder, cấu hình độc lập trong Mẫu in CỌC. Bản tiệm giữ thêm mô tả plain text một dòng, ellipsis nếu dài, ngay trước footer.store-employee ở cả hai cột.
+
+Cấu hình cũ chưa có hai khối được bổ sung khi đọc: thu ngắn vùng bảng món để dành chỗ mới, dời reminder/employee xuống dưới lưu ý. Không ghi đè cấu hình MySQL khi chỉ mở in. Preview giữ thu gọn bảng/phân trang và chỉ in trang 1 như đã chốt; mô tả/lưu ý cũng thu chữ nếu cần. Nội dung quá dài vẫn theo giới hạn vùng in hiện có và có thể chỉnh trong Mẫu in CỌC.
+
+Chốt mô tả bản tiệm: cho wrap tối đa 2 dòng, ellipsis nếu quá dài. Mô tả giao khách dùng đúng --dc-font từ cấu hình requirements.fs; bỏ tự zoom thu chữ riêng khối này (nguyên nhân tăng size bị co lại). Khi nội dung vượt chiều cao khung mô tả, preview vẫn cảnh báo như cũ và cho in trang 1; có thể chỉnh chiều cao khối trong Mẫu in CỌC. Khối Lưu ý giữ auto-fit.
+
+### Dấu kiểm theo mã phiếu (13/10/2026)
+- Bảng Phiếu khách đã đặt hiện ✔️ xanh cạnh mã phiếu khi quét Kiểm hàng thành công; chưa quét để trống.
+- Ghi nhận riêng trên DepositStockCheck (đích KK), sau khi gateway xác minh PCheck=X cho đủ mã hàng sẵn. Không suy từ PCheck của phiếu khác.
+- Bỏ kiểm/Clear All vô hiệu dấu của các phiếu liên quan; đổi danh sách mã, tên, loại vàng, size hoặc số lượng cần quét lại.
+- Tra dấu kiểm bằng một truy vấn cho trang danh sách đang hiển thị; không phát sinh ghi MSSQL khi xem bảng.
+- 62 kiểm thử tập trung đạt; không tạo hay cập nhật phiếu PMV thật trong kiểm thử.
+
+### Tab Đã áp dụng — ngày sử dụng (19/10/2026)
+- Phiếu Đã sử dụng không có liên kết HĐ: dòng phụ hiện ngày giờ hoàn thành (delivered_at), thiếu ngày ghi rõ Chưa có ngày sử dụng. Không lấy ngày lập thay ngày sử dụng.
+- Đã áp dụng: lấy ngày giờ HĐ chốt từ TRN_RT_BUYSELL.TrnDate/TrnTime qua liên kết; giữ mã HĐ.
+- Tab Đã áp dụng xếp mốc sử dụng/áp dụng giảm dần trước phân trang; thiếu mốc xuống cuối. Các tab khác giữ thứ tự cũ.
+- 56 kiểm thử lifecycle/workspace/deposits đạt; không ghi dữ liệu PMV trong kiểm thử.
+
+### Badge trên tab (19/10/2026)
+- Phiếu mới: tổng phiếu tiến độ waiting/new, chưa áp dụng.
+- Mã có sẵn: số mã riêng biệt có T_PRODUCT.Status S/O thuộc các phiếu mới/đang đặt/thợ làm/sẵn sàng chưa áp dụng; loại hàng đặt và không đếm trùng mã trên nhiều phiếu.
+- Số đếm toàn bộ phạm vi, không phụ thuộc filter hay phân trang; dùng chung trên tab thông báo. Cache 30 giây theo đích, Làm mới bỏ cache, invalidate workspace xóa cache badge. Lỗi đọc không bịa số 0.
+- 68 kiểm thử badge/stock/workspace/deposits đạt.
+
+### Hàng mẫu giao thợ và ảnh phiếu
+
+- Mỗi món Khách đặt có nhiều dòng mẫu. Dòng tham khảo có thể chỉ có ảnh. Giữ mẫu và Đã trả cần mã SP. Mẫu không tham gia tính tiền, số món, kiểm hàng bán hoặc đối chiếu hóa đơn.
+- KHBL lưu từng mẫu ở `gold_bill.pricing.lines[].samples[]` với mã SP, tên, vàng, trọng lượng, đơn vị, trạng thái và UID. `pricing.held_codes` chứa mã đang giữ. Dấu này độc lập với `T_PRODUCT.PCheck`, không thay đổi trạng thái KK hay số lượng tồn. Clear All chỉ xóa dấu kiểm hàng.
+- Chuyển Sẵn sàng hoặc Hủy khi còn mẫu sẽ nhắc nhận lại. Nhân viên mở Xem phiếu, chọn Trả kho, kiểm tra mã và xác nhận từng mẫu. Nếu chưa nhận lại thì đóng popup, mã vẫn hiện trong Mã có sẵn và Kiểm hàng.
+- Mỗi dòng mẫu có hai ảnh, cả phiếu có ba ảnh thành phẩm. Ảnh cũ của phiếu giữ riêng. Ảnh mới giữ kích thước điểm ảnh sau khi xoay theo EXIF và mã hóa JPEG. Sao lưu cùng lúc MySQL và thư mục riêng `media/datcoc/` (ảnh theo UID và thành phẩm thứ ba). Chỉ phục vụ ảnh qua route có kiểm quyền.

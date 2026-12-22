@@ -1,0 +1,17 @@
+{% if tab_badges %}
+  {% if key == 'new' %}
+    <span class="dc-tab-count" title="Tổng phiếu mới">{{ tab_badges.new }}</span>
+  {% elif key == 'stock' %}
+    <span class="dc-tab-count dc-tab-count--stock" title="Mã SP trạng thái S/O thuộc phiếu đang theo dõi">{{ tab_badges.stock }}</span>
+  {% elif key == 'samples' and tab_badges.samples != None %}
+    <span class="dc-tab-count dc-tab-count--samples{% if tab_badges.sample_alerts %} is-alert{% endif %}" title="Tổng mã SP đang giữ mẫu{% if tab_badges.sample_alerts %} · {{ tab_badges.sample_alerts }} mã chưa trả kho trên phiếu Sẵn sàng hoặc Hủy{% endif %}">{{ tab_badges.samples }}</span>
+  {% endif %}
+{% elif load_badges %}
+  {% if key == 'new' %}
+    <span hx-get="{% url 'pos:dat_coc_badges' %}" hx-target="this" hx-sync="this:drop" hx-trigger="load" hx-swap="outerHTML"></span>
+  {% elif key == 'stock' %}
+    <span id="dc-message-stock-badge"></span>
+  {% elif key == 'samples' %}
+    <span id="dc-message-samples-badge"></span>
+  {% endif %}
+{% endif %}

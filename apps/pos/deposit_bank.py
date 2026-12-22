@@ -13,11 +13,13 @@ from django.utils import timezone
 from apps.pmv.client import PmvClient
 from apps.pmv.models import pmv_user_for_web_user
 from . import deposit_money as F, deposits as D
+from .deposit_application import LockedDeposit
 from .deposit_models import DepositOrderState, DepositMoneyOperation as Operation
 from .models import BankReconcileState, ThauPaymentLink
 from .transfers import query
 
 POLICY = 'fixed_total_v1'
+_CON_TRO = 0   # id phiếu cọc quét cuối ở process_bank (theo tiến trình; khởi động lại thì quét lại từ đầu)
 
 COLUMNS = 'id,bank_number,transaction_time,trans_amount,direction,bill_code_raw,is_check,description'
 
@@ -32,12 +34,26 @@ def contains_code(row, code):
     return code.casefold() in str(row.get('description') or '').casefold()
 
 
+def _skip_reconcile(state):
+    plan = state.payment_plan or {}
+    return (state.status in ('C','D') or state.fulfilment in ('cancelled', 'applied', 'delivered')
+            or plan.get('bank_status') == 'review'
+            or plan.get('money_flow_in_v2') or plan.get('application_status') == 'applied')
+
+
 def enable_reconcile(op):
     with transaction.atomic():
         state = DepositOrderState.objects.select_for_update().get(target=op.target, trn_id=op.trn_id)
+        if _skip_reconcile(state):
+            return
         state.payment_plan = {**state.payment_plan, 'cash': str(op.cash), 'bank': str(op.bank),
             'reconcile_enabled': True, 'money_policy': POLICY, 'initial_bank': str(op.bank), 'receipt_operation': op.pk,
             'bank_status': 'waiting', 'bank_message': 'Đã xác nhận thu; chờ đối soát nội dung ngân hàng.'}
+        if op.target=='kk' and (getattr(op,'evidence',None) or {}).get('auto_deposit_code') and not op.bank:
+            state.payment_plan.update(auto_deposit_code=True,money_flow_in_v2=True,reconcile_enabled=False,
+                                      verified_bank='0',bank_status='none',bank_message='')
+            actual=(op.evidence.get('after') or {}).get('h') or {}
+            state.bill_code=actual.get('BillCode') or state.bill_code
         state.status = 'P'
         state.version += 1
         state.save()
@@ -58,11 +74,13 @@ def allocation(amount, initial_bank, old_rows, candidates):
 
 
 def validate_reallocation(c, f, cash, bank):
+    if f.get('links') or f.get('changes') or f['h']['Status'] == 'C':
+        raise LockedDeposit('Phiếu đã liên kết hóa đơn. Dừng đối soát cọc tự động.')
     if not f['valid']:
         raise ValueError('Chứng từ quỹ cọc chưa khớp; cần kiểm tra trước khi đối soát CK.')
     if cash == f.get('cash') and bank == f.get('bank'):
         return  # Chỉ gắn bằng chứng cho phân bổ đã đúng, kể cả phiếu của ngày trước.
-    if f['h']['Status'] != 'P' or f['links'] or f['changes']:
+    if f['h']['Status'] != 'P':
         raise ValueError('Phiếu đã liên kết/áp dụng, đã hoàn hoặc quỹ chưa khớp; cần kiểm tra phân bổ CK.')
     if cash < 0 or bank < 0 or cash + bank != f['amount']:
         raise ValueError('TM + CK phải bằng tổng cọc đã thu.')
@@ -104,8 +122,8 @@ def reallocate(c, op):
 
 def reconcile(state):
     state.refresh_from_db()
-    if state.payment_plan.get('money_flow_in_v2'):
-        return  # This invoice is owned by the direct IN allocator, never update tills here.
+    if _skip_reconcile(state):
+        return None
     code = state.trn_id
     plan = state.payment_plan
     source = Operation.objects.get(pk=plan['receipt_operation'], target='kk', trn_id=code, kind='receive', status='done')
@@ -117,6 +135,8 @@ def reconcile(state):
         raise ValueError('Phiếu có thao tác tiền chưa hoàn tất; không tự ghi lại.')
     c = PmvClient('kk', tag='dc-bank:' + source.username)
     f = F.financial(c, code)
+    if f['links'] or f['changes'] or f['h'].get('Status') == 'C':
+        raise LockedDeposit('Phiếu đã liên kết hóa đơn. Dừng đối soát cọc tự động.')
     if (f['amount'] != source.amount or f['cash'] != Decimal(plan['cash'])
             or f['bank'] != Decimal(plan['bank'])):
         raise ValueError('Tổng hoặc phân bổ cọc đã được sửa ngoài lượt đối soát; cần kiểm tra trước khi ghi.')
@@ -147,6 +167,8 @@ def reconcile(state):
         validate_reallocation(c, f, cash, bank)
         with transaction.atomic():
             locked = DepositOrderState.objects.select_for_update().get(pk=state.pk)
+            if _skip_reconcile(locked):
+                return None
             if locked.version != state.version:
                 raise ValueError('Phiếu vừa được cập nhật; đối soát lại lượt sau.')
             suffix = ' FOR UPDATE' if connection.vendor == 'mysql' else ''
@@ -175,6 +197,11 @@ def reconcile(state):
                 op.status = 'done'; op.active_key = None; op.completed_at = timezone.now()
                 op.message = 'Đã đối soát CK và xác minh phân bổ TM + CK bằng tổng cọc.'
                 op.evidence['after'] = F.safe_data(after)
+                from .ma_chung_tu_ck import gan_ma_lien_ket
+                day = f['h']['TrnDate']
+                if isinstance(day, dt.datetime): day = day.date()
+                with connection.cursor() as cur:
+                    gan_ma_lien_ket(cur, row['id'], f['h']['BillCode'], day, row['trans_amount'], row)
                 op.save()
             f = after
             old_rows.append(row)
@@ -193,16 +220,37 @@ def process_bank():
     count = 0
     # Nếu PMV đã thu thành công nhưng ghi metadata bị gián đoạn, chỉ khôi phục cờ đối soát;
     # không gọi lại thu tiền. Thứ tự thời gian mới nhất trước để không quét lại toàn bộ lịch sử.
-    for receipt in Operation.objects.filter(target='kk', kind='receive', status='done',
-            evidence__reconcile_later=True).order_by('-id')[:100]:
-        state = DepositOrderState.objects.filter(target='kk', trn_id=receipt.trn_id).first()
-        if state and not state.payment_plan.get('receipt_operation'):
+    receipts = list(Operation.objects.filter(target='kk', kind='receive', status='done',
+            evidence__reconcile_later=True).only('trn_id','target','cash','bank').order_by('-id')[:100])
+    by_id = {s.trn_id:s for s in DepositOrderState.objects.filter(target='kk',
+        trn_id__in={r.trn_id for r in receipts}).only('trn_id','status','fulfilment','payment_plan')}
+    for receipt in receipts:
+        state = by_id.pop(receipt.trn_id, None)
+        if state and not _skip_reconcile(state) and not state.payment_plan.get('receipt_operation'):
             enable_reconcile(receipt)
-    states = list(DepositOrderState.objects.filter(target='kk', payment_plan__reconcile_enabled=True).order_by('updated_at')[:30])
+    # 01/11/2026: luân phiên bằng CON TRỎ theo id (mỗi lượt 30 phiếu, hết thì quay vòng) thay cho đẩy updated_at.
+    # Trước đây mọi phiếu đã quét đều save() lại để updated_at tăng → gold_bill (dòng chứa ẢNH cọc ~100 KB) bị
+    # ghi lại 30 phiếu/phút dù không đổi gì ⇒ binlog MySQL ~8,7 GB/ngày (ổ D đầy 31/10). Nay chỉ lưu khi đổi.
+    global _CON_TRO
+    qs = DepositOrderState.objects.filter(target='kk', payment_plan__reconcile_enabled=True).exclude(
+        fulfilment__in=['applied','delivered','cancelled']).order_by('pk')
+    states = list(qs.filter(pk__gt=_CON_TRO)[:30])
+    if len(states) < 30:
+        da_co = {s.pk for s in states}
+        states += [s for s in qs[:30 - len(states)] if s.pk not in da_co]
+    if states:
+        _CON_TRO = states[-1].pk
     for state in states:
+        if _skip_reconcile(state):
+            continue
         try:
-            status, message = reconcile(state)
+            outcome = reconcile(state)
+            if outcome is None:
+                continue
+            status, message = outcome
             count += status == 'matched'
+        except LockedDeposit:
+            continue
         except ValueError as exc:
             status, message = 'review', str(exc)
         except Exception:
@@ -210,7 +258,11 @@ def process_bank():
             status, message = 'review', 'Chưa đối soát được; kiểm tra kết nối và chứng từ.'
         with transaction.atomic():
             fresh = DepositOrderState.objects.select_for_update().get(pk=state.pk)
+            if _skip_reconcile(fresh):
+                continue
+            if (fresh.payment_plan.get('bank_status'), fresh.payment_plan.get('bank_message')) == (status, message):
+                continue  # kết quả đối soát y như lần trước → không ghi (xem ghi chú con trỏ ở trên)
             fresh.payment_plan = {**fresh.payment_plan, 'bank_status': status, 'bank_message': message}
-            fresh.save()  # updated_at luân phiên danh sách; không thay đổi ghi chú/tiến độ của NV.
-    if states: D.W.invalidate('kk')
+            fresh.save()  # không thay đổi ghi chú/tiến độ của NV.
+            transaction.on_commit(lambda: D.W.invalidate('kk'))
     return count

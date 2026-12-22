@@ -18,9 +18,10 @@ from django.db import DatabaseError
 from django.db.models import F
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
+from django.template.loader import render_to_string
 from django.views.decorators.http import require_GET, require_POST
 
-from apps.pmv import money as M
+from apps.pmv import gateway, money as M
 from apps.pmv.client import PmvClient, PmvProcError
 from apps.pmv.models import pmv_user_for_web_user
 
@@ -56,6 +57,17 @@ def _so(x):
 # dùng CHUNG một bản thuật toán. Thuật toán KHÔNG đổi một dòng nào — alias dưới đây giữ nguyên tên
 # `_codebar` cho 2 chỗ gọi của Giấy đảm bảo, nên hành vi tờ GĐB y hệt trước khi tách.
 _codebar = MV.png_code39
+
+
+from . import khoa_gio as KG
+
+
+def _khi_ban(request):
+    """Đợi quá lâu thao tác trước cùng phiên → báo bận bằng toast (htmx không swap mã 4xx)."""
+    return render(request, "pos/_ban_oob.html", _ctx_pos(request, {"loi_phieu": KG.MSG_BAN}))
+
+
+tuan_tu = KG.tao(_khi_ban)     # mọi thao tác lên giỏ của 1 phiên chạy TUẦN TỰ (05/10/2026)
 
 
 def _ma_gdb(code):
@@ -146,18 +158,28 @@ def _phien(request):
     }
 
 
+def _thieu_phien(ph):
+    """Câu báo nếu tài khoản web chưa gắn PMV/KÉT (không lập được đơn W trên KK), ngược lại ''.
+    05/10/2026: chặn TỪ LÚC QUÉT/THÊM thay vì để `don.dong_bo` xóa im lặng cả giỏ rồi mới báo."""
+    if not ph["user_id"]:
+        return "Tài khoản web chưa gắn tài khoản PMV — chưa lập đơn được (vào trang Hệ thống đồng bộ user)"
+    if not ph["till_id"]:
+        return "Tài khoản chưa gắn KÉT — chưa lập đơn được, không ghi sổ quỹ được (báo quản lý gắn két)"
+    return ""
+
+
 def _ctx_pos(request, extra=None):
     g = cart.get(request)
     ph = _phien(request)
+    nvs, staff_ttl = S.nhan_vien_ban(with_ttl=True)
     # 08/09 chiều (rà soát): bỏ gia/gia_sig/gia_moc — dải giá đã rời màn bán 05/09, tính mỗi request là thừa
     ctx = {
-        "nav_active": "ban", "g": g, "t": cart.tong(request), "phien": ph,
-        "nvs": S.nhan_vien_ban(), "loai_de": S.loai_de(), "hm_ngang": _hm_ngang_list(g),
-        "banks": QR.active_banks(), "bank_sel": str(g.get("bank_id") or QR.default_bank_id() or ""),
+        "nav_active": "ban", "g": g, "t": cart.tong(request), "phien": ph, "thieu_phien": _thieu_phien(ph),
+        "nvs": nvs, "staff_ttl": staff_ttl, "loai_de": S.loai_de(), "hm_ngang": _hm_ngang_list(g),
         "treo": __import__("apps.pos.don", fromlist=["don_treo"]).don_treo(),   # đơn W treo >30' (v5 pha 9)
         "ngay": g.get("ngay") or datetime.date.today().isoformat(),
         "hom_nay": datetime.date.today().isoformat(),
-        "ma_du_kien": g.get("trn_id") or _ma_du_kien_an_toan(),
+        "ma_du_kien": g.get("trn_id") or (_ma_du_kien_an_toan() if g["ban"] else ""),
         # 08/09 chiều: "✎ ĐANG SỬA" CHỈ khi mở lại đơn đã chốt (cờ sua_lai đặt ở ban_thuc_hien 'sua') —
         # trước đây = bool(trn_id) nên mọi phiếu mới (đã có đơn W từ món đầu) đều bị gắn nhãn sửa
         "dang_sua": bool(g.get("sua_lai")),
@@ -179,15 +201,16 @@ def _ctx_pos(request, extra=None):
     ctx["tra_khach"] = CK.tra_khach(ctx["t"])
     # FORM IN (khách chuyển khoản VÀO tài khoản tiệm, GĐ chốt 19/09/2026 tối): TK mặc định type=cty · nội dung cố
     # định = mã hóa đơn bỏ gạch · ô hình QR đã tạo (money_flow_payment) · TẠO QR chỉ bật khi đã THANH TOÁN
-    if not g.get("bank_id"):
-        ctx["bank_sel"] = str(CK.tk_tiem_mac_dinh() or "")
     if ctx["t"]["pay_method"] == "bank" and M.dec(ctx["t"]["khach_tra"]) > 0:
         ctx["nd_in"] = CK.noi_dung_in(g)
         if ctx["phieu_chot"]:
             # DS QR theo nội dung CK (✔ đã khớp) · đã nhận · còn phải thanh toán; ô số tiền QR mặc định = phần CK
             # đang chọn nếu còn đủ, không thì toàn bộ phần còn lại (GĐ chốt 19/09/2026 tối)
-            ctx["qr_in"], ctx["qr_in_img"] = CK.qr_in_hien(g)
             tt = ctx["qr_in_tt"] = CK.qr_in_tinh_trang(g)
+            if not tt.get("pending"):
+                ctx["qr_in"], ctx["qr_in_img"] = CK.qr_in_hien(g)
+                if ctx["qr_in"]:
+                    ctx["qr_in_checked"] = any(q["pk"] == ctx["qr_in"].pk and q["checked"] for q in tt["ds"])
             con = tt["con_lai"] if tt["con_lai"] is not None else M.dec(ctx["t"]["khach_tra"])
             # CashPay trên KK (đọc lại mỗi lần bấm CHUYỂN KHOẢN) = số thực tế còn phải thu; = 0 → XÁC NHẬN XONG
             kk = ctx["kk"] = CK.tien_kk(g)
@@ -199,7 +222,11 @@ def _ctx_pos(request, extra=None):
             ctx["kk_con"] = con
             ck = M.dec(ctx["t"]["tien_ck"])
             ctx["qr_tien_mac_dinh"] = ck if 0 < ck <= con else con
-            ctx["tao_qr_in"] = con > 0 and not ctx["khoa_ngay_cu"] and not ctx.get("kk_xong")
+            ctx["tao_qr_in"] = con > 0 and not ctx["khoa_ngay_cu"] and not ctx.get("kk_xong") and not tt.get("pending")
+        # Chỉ đọc khi hiện ô tài khoản nhận, dùng cùng danh sách để chọn mặc định.
+        if not ctx.get("kk_xong"):
+            ctx["banks"] = QR.active_banks()
+            ctx["bank_sel"] = str(g.get("bank_id") or CK.tk_tiem_mac_dinh(ctx["banks"]) or "")
     elif ctx["tra_khach"] and ctx["t"]["pay_method"] == "bank" and ctx["phieu_chot"]:
         kk = ctx["kk"] = CK.tien_kk(g)             # tiệm trả khách: CashPay = 0 ⇔ CK trả khách đã đối soát xong
         if kk and not kk["loi"] and kk["xong"]:
@@ -210,8 +237,10 @@ def _ctx_pos(request, extra=None):
         ctx["tien_mat_tra"], ctx["tien_ck_tra"] = abs(ctx["t"]["tien_mat"]), abs(ctx["t"]["tien_ck"])
         ctx["tao_qr_khach"] = (ctx["phieu_chot"] and bool(ctx["tien_ck_tra"])
                                and bool(g.get("ck_bank") and g.get("ck_stk")))
-    ctx.update(_coc_ctx(g))
+    ctx.update(_coc_ctx(g, request))
     ctx.update(extra or {})
+    from .ban_parts import prepare
+    prepare(request, ctx)
     return ctx
 
 
@@ -219,7 +248,7 @@ def _coc_cache_key(cust_id):
     return f"khbl:coc_cho:v3:{cust_id}"
 
 
-def _coc_ctx(g):
+def _coc_ctx(g, request=None):
     """Nút 💸 cạnh ô Tiền cọc (GĐ chốt 11/09/2026): phiếu ĐẶT-CỌC còn chờ của khách đang chọn.
 
     Quét mỗi lần chọn khách rồi NHỚ 2 phút — #pos-tong bị dựng lại sau từng thao tác trên đơn, hỏi
@@ -232,10 +261,11 @@ def _coc_ctx(g):
           "coc_sp": _coc_sp(g, cust)}
     if not cust:
         return ra
-    ds, loi = cache.get(_coc_cache_key(cust)), ""
-    if ds is None or g.get('trn_id') or any('money_error' not in p or 'san_pham' not in p or any('nguon' not in i for i in p['san_pham']) for p in ds):
+    invoice = g.get("trn_id") or ""
+    ds, loi = (None if invoice else cache.get(_coc_cache_key(cust))), ""
+    if ds is None or any('money_error' not in p or 'san_pham' not in p or any('nguon' not in i for i in p['san_pham']) for p in ds):
         try:
-            ds = BC.phieu_cho(S.client("coc_cho"), cust, g.get('trn_id') or '')
+            ds = BC.phieu_cho_trong_yeu_cau(request, S.client("coc_cho"), cust, invoice)
         except Exception as exc:                 # KK lỗi thì màn bán vẫn phải chạy — chỉ mất nút 💸
             logger.warning("Không quét được phiếu cọc của khách %s: %s", cust, exc)
             ds, loi = [], "Chưa đọc được phiếu cọc từ máy KK"
@@ -285,6 +315,8 @@ def _pos_oob(request, extra=None):
     loi = don.dong_bo(request)
     if loi and not extra.get("loi_phieu"):
         extra["loi_phieu"] = loi
+    if extra.get("loi_phieu"):
+        request._khbl_phieu_cho = None
     return render(request, "pos/_ban_oob.html", _ctx_pos(request, extra))
 
 
@@ -333,7 +365,10 @@ def _passcode_khoa(request):
 
 
 def _passcode_dung(request, ma):
-    """Ưu tiên passcode băm tại auth_user, sau đó .env rồi mật khẩu web.
+    """Ưu tiên passcode băm tại auth_user, sau đó passcode chung trong .env.
+    05/10/2026: BỎ lối lùi về MẬT KHẨU WEB — trước đây user chưa đặt passcode thì mật khẩu đăng nhập
+    mở được sửa/hủy hóa đơn đã chốt. Chưa có cả hai → từ chối (xem `_passcode_chua_dat`); user tự đặt
+    passcode ở nút 🔑 (lần đầu xác nhận bằng mật khẩu web — việc đó nằm ở `passcode_save`, không ở đây).
     Sai → đếm theo user (cache), đủ PC_SAI_TOI_DA lần → khóa PC_KHOA_GIAY giây; đúng → xóa đếm."""
     from django.conf import settings as st
     ma = (ma or "").strip()
@@ -344,8 +379,9 @@ def _passcode_dung(request, ma):
         ok = PC.kiem(request.user, ma)
     else:
         cau_hinh = (getattr(st, "KHBL_UNLOCK_PASSCODE", "") or "").strip()
-        ok = secrets.compare_digest(ma, cau_hinh) if cau_hinh else (
-            request.user.is_authenticated and request.user.check_password(ma))
+        if not cau_hinh:
+            return False                      # chưa có passcode nào → không đếm sai, không cho qua
+        ok = secrets.compare_digest(ma, cau_hinh)
     key = _pc_key(request)
     if ok:
         cache.delete(key)
@@ -355,6 +391,16 @@ def _passcode_dung(request, ma):
         d["den"] = datetime.datetime.now().timestamp() + PC_KHOA_GIAY
         cache.set(key, d, PC_KHOA_GIAY * 4)
     return ok
+
+
+def _passcode_chua_dat(request):
+    """True nếu user chưa có passcode riêng VÀ .env cũng không cấu hình passcode chung."""
+    from django.conf import settings as st
+    return not _passcode_cua(request.user) and not (getattr(st, "KHBL_UNLOCK_PASSCODE", "") or "").strip()
+
+
+MSG_CHUA_PASSCODE = ("Bạn chưa đặt PASSCODE mở khóa — bấm biểu tượng 🔑 trên thanh trên cùng để đặt "
+                     "(mật khẩu đăng nhập web không còn dùng để mở khóa).")
 
 
 def _passcode_ctx(request, target=None, loi="", ok=""):
@@ -410,6 +456,7 @@ def passcode_save(request):
 
 
 @require_POST
+@tuan_tu
 def ban_quet(request):
     """Quét tem hoặc gõ mã hàng → thêm 1 dòng VÀNG BÁN, ô nhập tự trống để quét tiếp.
     + QUÉT MÃ GĐB (GĐ chốt 08/09/2026 chiều): mã 9 số yymmdd+stt in trên Giấy đảm bảo → MỞ LẠI hóa đơn đó lên
@@ -420,13 +467,16 @@ def ban_quet(request):
             hd = B.tim_theo_ma_gdb(ma)
         except Exception as exc:
             return _pos_oob(request, {"scan_err": {"code": "", "style": "do",
-                                                   "desc": f"Không tra được mã GĐB {ma}: {S.error_message(exc)}"},
+                                                   "desc": f"Không tra được mã GĐB {ma}: {C.error_message(exc)}"},
                                       "scan_val": ma})
         if hd:
             return _nap_phieu(request, hd["TrnID"], ghi_chu=f" · quét mã GĐB {ma}")
     if _dang_khoa(request):
         return _loi(request, KHOA_MSG)
     ph = _phien(request)
+    thieu = _thieu_phien(ph)
+    if thieu:
+        return _pos_oob(request, {"scan_err": {"code": "", "style": "do", "desc": thieu}, "scan_val": ""})
     # 08/09 chiều: gọi proc quét ĐÚNG 1 LẦN (trước đây quet_ma rồi quet_ma_row = 2 lần T_PRODUCT_GetByCodeForSell/tem)
     row, err0 = S._quet(ma, ph["till_id"])
     if err0:
@@ -454,6 +504,7 @@ def ban_quet(request):
 
 
 @require_POST
+@tuan_tu
 def ban_xoa(request):
     if _dang_khoa(request):
         return _loi(request, KHOA_MSG)
@@ -484,14 +535,23 @@ def _han_muc_doi_ngang(g, base):
 
 
 @require_POST
+@tuan_tu
 def ban_doi_them(request):
     """Thêm dòng VÀNG ĐỔI (dẻ khách đưa). Không đổi ngang → 1 dòng giá thâu (như cũ).
     Đổi ngang → chia theo HẠN MỨC vàng bán cùng loại: phần trong hạn mức giá BÁN RA, phần dư giá thâu."""
     if _dang_khoa(request):
         return _loi(request, KHOA_MSG)
+    thieu = _thieu_phien(_phien(request))
+    if thieu:
+        return _loi(request, thieu)
     ma = (request.POST.get("gold") or "").strip()
     tong_tl = _so_tl(request.POST.get("tong_tl"))
     tl_hot = _so_tl(request.POST.get("tl_hot"))
+    dirty = ((tong_tl - tl_hot) * M.dec('0.03')).quantize(M.dec('0.01')) if request.POST.get('dirty_auto') == '1' else _so_tl(request.POST.get('dirty'))
+    if dirty != dirty.quantize(M.dec('0.01')):
+        return _loi(request, 'TL hao cho vàng đổi chỉ nhận tối đa 2 số lẻ.')
+    if tl_hot < 0 or dirty < 0 or tl_hot + dirty >= tong_tl:
+        return _loi(request, 'TL hột và TL hao phải không âm; tổng phải nhỏ hơn tổng TL.')
     doi_ngang = request.POST.get("doi_ngang") == "1"
     # ⚠ Người bán gõ giá theo ĐỒNG ("8.750.000 ₫/chỉ"), PMV lưu theo NGHÌN (8750).
     gia_dong = _so(request.POST.get("gia"))
@@ -524,7 +584,7 @@ def ban_doi_them(request):
         gia_thau = gia if gia > 0 else M.dec(de["BuyRate"])
         if gia_thau <= 0:
             return _loi(request, f"Bảng giá chưa có giá thâu cho {de['GoldDesc']} — nhập tay giá thâu")
-        tien, dong = B.dong_doi(ma, de["GoldDesc"], tong_tl, tl_hot, gia_thau, pu)
+        tien, dong = B.dong_doi(ma, de["GoldDesc"], tong_tl, tl_hot, gia_thau, pu, dirty=dirty)
         cart.them_doi(request, tien, dong)
         return _pos_oob(request)
 
@@ -539,17 +599,19 @@ def ban_doi_them(request):
     gia_thau = M.dec(de["BuyRate"])
     if han_muc > 0 and sell <= 0:
         return _loi(request, f"Bảng giá chưa có giá BÁN RA cho {de['GoldDesc']} — không đổi ngang được")
-    tl_vang = tong_tl - tl_hot
+    tl_vang = tong_tl - tl_hot - dirty
     phan = M.chia_doi_ngang(tl_vang, tl_hot, han_muc, sell, gia_thau, pu)
     if any(not p["ngang"] and p["w"] > 0 for p in phan) and gia_thau <= 0:
         return _loi(request, f"Phần DƯ của {de['GoldDesc']} cần giá THÂU nhưng bảng giá chưa có — bỏ tick Đổi ngang và nhập tay giá thâu")
-    for p in phan:
-        tien, dong = B.dong_doi(ma, de["GoldDesc"], p["w"] + p["hot"], p["hot"], p["rate"], pu, doi_ngang=p["ngang"])
+    for i, p in enumerate(phan):
+        hao = dirty if i == len(phan) - 1 else M.D0
+        tien, dong = B.dong_doi(ma, de["GoldDesc"], p["w"] + p["hot"] + hao, p["hot"], p["rate"], pu, doi_ngang=p["ngang"], dirty=hao)
         cart.them_doi(request, tien, dong)
     return _pos_oob(request)
 
 
 @require_POST
+@tuan_tu
 def ban_doi_xoa(request):
     if _dang_khoa(request):
         return _loi(request, KHOA_MSG)
@@ -561,6 +623,7 @@ def ban_doi_xoa(request):
 
 
 @require_POST
+@tuan_tu
 def ban_doi_tinh_lai(request):
     """GÔM & TÍNH LẠI vàng đổi theo TỪNG LOẠI VÀNG (GĐ chốt 05/09/2026): mỗi loại tối đa
     2 dòng — 1 NGANG (phần TL vàng trong hạn mức bán ra cùng loại, giá BÁN RA) + 1 THÂU
@@ -577,9 +640,10 @@ def ban_doi_tinh_lai(request):
     groups, orig = OrderedDict(), OrderedDict()
     for x in g["doi"]:
         code = (x["row"].get("GoldCode") or "").strip()
-        grp = groups.setdefault(code, {"vang": M.D0, "hot": M.D0})
+        grp = groups.setdefault(code, {"vang": M.D0, "hot": M.D0, "dirty": M.D0})
         grp["vang"] += M.dec(x["row"].get("GoldWeight"))
         grp["hot"] += M.dec(x["row"].get("DiamondWeight"))
+        grp['dirty'] += M.dec(x['row'].get('Dirty'))
         orig.setdefault(code, []).append(x)
     # hạn mức đổi ngang theo BASE = Σ GoldReal hàng bán cùng loại; chia dần nếu nhiều dẻ cùng base
     budget = {}
@@ -606,9 +670,10 @@ def ban_doi_tinh_lai(request):
         phan = M.chia_doi_ngang(grp["vang"], grp["hot"], hm, sell, buy, pu)
         if base in budget:  # trừ phần đã đổi ngang để dẻ cùng base sau không lấn hạn mức
             budget[base] = max(budget[base] - sum((p["w"] for p in phan if p["ngang"]), M.D0), M.D0)
-        for p in phan:
-            rows.append(B.dong_doi(code, de["GoldDesc"], p["w"] + p["hot"], p["hot"], p["rate"], pu,
-                                   doi_ngang=p["ngang"]))
+        for i, p in enumerate(phan):
+            hao = grp['dirty'] if i == len(phan) - 1 else M.D0
+            rows.append(B.dong_doi(code, de["GoldDesc"], p["w"] + p["hot"] + hao, p["hot"], p["rate"], pu,
+                                   doi_ngang=p["ngang"], dirty=hao))
     cart.dat_doi(request, rows)
     g = cart.get(request)
     g["doi_ngang_ui"] = doi_ngang
@@ -619,6 +684,7 @@ def ban_doi_tinh_lai(request):
 
 
 @require_POST
+@tuan_tu
 def ban_dat(request):
     """Đặt khách · nhân viên · ngày · các khoản tiền · ghi chú."""
     from . import ck_tra_khach as CK
@@ -631,6 +697,16 @@ def ban_dat(request):
     if "cust_id" in request.POST:
         cid = (request.POST.get("cust_id") or "").strip()
         k = S.khach_theo_id(cid) if cid and cid != S.WALK_IN else None
+        if cid and cid != S.WALK_IN and "document_phone" in request.POST:
+            # Chọn từ gợi ý. SĐT riêng gõ trên phiếu không gửi cust_id.
+            from .customer_phones import phone_key, values
+            selected = phone_key(request.POST.get("document_phone"))
+            if (not k or k["CustID"] != cid or k.get("Active", "1") != "1"
+                    or selected not in (values(k) or {""})):
+                # Không đi qua _pos_oob/dong_bo khi chưa xác minh được khách.
+                return render(request, "pos/_ban_oob.html", _ctx_pos(request, {
+                    "loi_phieu": "Hồ sơ hoặc số điện thoại trên PMV đã thay đổi. Hãy tìm và chọn lại khách.",
+                }))
         previous_cust=g.get("cust") or {}
         g["cust"] = {"id": k["CustID"], "code": k["CustCode"], "name": k["CustName"],
                      "phone": k["Phone"] or "", "diem": str(M.dec(k["Diem"]))} if k else None
@@ -659,7 +735,9 @@ def ban_dat(request):
     if "pay_method" in request.POST:
         pm = (request.POST.get("pay_method") or "").strip()
         g["pay_method"] = pm if pm in ("cash", "bank", "card") else "cash"
-    if "tien_mat" in request.POST:                 # rỗng = auto theo phương thức, có số = chốt tay
+    if g.get("pay_method") == "cash":
+        g["tien_mat"] = ""
+    elif "tien_mat" in request.POST:                 # rỗng = auto theo phương thức, có số = chốt tay
         v = (request.POST.get("tien_mat") or "").strip()
         g["tien_mat"] = str(M.tron_ngan(_so(v))) if v else ""
     if "bank_id" in request.POST:
@@ -676,6 +754,7 @@ def ban_dat(request):
 
 
 @require_POST
+@tuan_tu
 def ban_coc(request):
     """💸 Áp phiếu ĐẶT-CỌC của khách vào đơn (GĐ chốt 11/09/2026).
 
@@ -691,7 +770,7 @@ def ban_coc(request):
     if not cust:
         return _loi(request, "Chọn KHÁCH HÀNG trước rồi mới áp được phiếu cọc", {"loi_o": "#o-khach"})
     cache.delete(_coc_cache_key(cust))          # thao tác tay → quét lại cho chắc, không ăn bản nhớ
-    ds = _coc_ctx(g)["coc_ds"]
+    ds = _coc_ctx(g, request)["coc_ds"]
     co = {p["id"] for p in ds}
     dang = [x for x in (g.get("coc_ids") or []) if x in co]
     if request.POST.get("bo") == "1":
@@ -719,43 +798,22 @@ def ban_coc(request):
     return _pos_oob(request, {"coc_mo": mo})
 
 
-@require_GET
-def ban_qr(request):
-    """Popup mã QR chuyển khoản VietQR (dựng offline). Tài khoản nhận lấy từ MySQL gold_bank
-    theo bank_id (mặc định TK 666141168); số tiền = amount (ô CK), ≤0 → QR để người chuyển tự nhập."""
-    import base64
-    from io import BytesIO
-    import segno
-
-    g = cart.get(request)
-    bank_id = (request.GET.get("bank_id") or g.get("bank_id") or "").strip() or QR.default_bank_id()
-    row = QR.get_bank(bank_id)
-    if not row:
-        return render(request, "pos/_qr_modal.html", {"loi": "Chưa có tài khoản ngân hàng nhận (gold_bank)"})
-    amount = _so(request.GET.get("amount"))
-    info = (g.get("bill_code") or g.get("trn_id") or "").strip()
-    ten_kh = (g.get("cust") or {}).get("name") or ""
-    try:
-        chuoi = QR.payload(row["bank_bin"], row["bank_number"], amount, info)
-    except ValueError as exc:
-        return render(request, "pos/_qr_modal.html", {"loi": str(exc)})
-    buf = BytesIO()
-    segno.make(chuoi, error="m").save(buf, kind="png", scale=7, border=2)
-    img = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-    return render(request, "pos/_qr_modal.html", {
-        "qr_img": img, "bank_ten": row.get("bank_name") or QR.bank_ten(row["bank_bin"]),
-        "bank_num": row["bank_number"], "bank_user": row.get("bank_user") or "",
-        "amount": M.dec(amount), "info": info, "ten_kh": ten_kh,
-    })
-
-
 @require_POST
+@tuan_tu
 def ban_moi(request):
     """ĐƠN MỚI / THÊM MỚI: xóa trắng form — KỂ CẢ nhân viên bán (GĐ chốt 07/09/2026: mỗi đơn
     chọn lại NV để không ghi nhầm doanh số người trước)."""
     cart.clear(request, giu_nv=False)
     __import__("apps.pos.ck_tra_khach", fromlist=["xoa_anh_cho"]).xoa_anh_cho(request)   # ảnh chờ Hình/QR (19/09)
     return _pos_oob(request, {"tin": "Đã mở phiếu mới."})
+
+
+def _goi_y(template, **context):
+    # Hai mảnh chỉ chứa dữ liệu gợi ý và URL. Tránh tải thông tin tiệm,
+    # menu, tài khoản PMV và camera trên mỗi phím. Không cache HTML.
+    from apps.pmv import hist_read
+    hist_read.reset()
+    return HttpResponse(render_to_string(template, context))
 
 
 def ban_tim_khach(request):
@@ -766,10 +824,11 @@ def ban_tim_khach(request):
     q = request.GET.get("q", "")
     from .customer_phones import suggestion_rows
     cccd = S.cccd_tu_qr(q)
-    if not cccd:
-        return render(request, "pos/_khach_goiy.html", {"ds": suggestion_rows(S.tim_khach(q),q)})
-    ds = [k for k in S.tim_khach(cccd, limit=50) if re.sub(r"\D", "", str(k.get("CMND") or "")) == cccd]
-    return render(request, "pos/_khach_goiy.html", {"ds": suggestion_rows(ds,cccd), "qr_cccd": cccd, "auto": len(suggestion_rows(ds,cccd)) == 1})
+    rows = S.tim_khach(cccd or q, limit=50 if cccd else 25, suggestions=True)
+    if cccd:
+        rows = [k for k in rows if re.sub(r"\D", "", str(k.get("CMND") or "")) == cccd]
+    ds = suggestion_rows(rows, cccd or q)
+    return _goi_y("pos/_khach_goiy.html", ds=ds, qr_cccd=cccd, auto=bool(cccd) and len(ds) == 1)
 
 
 def ban_tim_nv(request):
@@ -778,7 +837,7 @@ def ban_tim_nv(request):
     g = cart.get(request)
     loai = g.get("emp") if muc == "emp_sup" else g.get("emp_sup")
     ds = [e for e in S.tim_nhan_vien(request.GET.get("q", "")) if e["EmpID"] != (loai or "")]
-    return render(request, "pos/_nv_goiy.html", {"ds": ds, "muc": muc})
+    return _goi_y("pos/_nv_goiy.html", ds=ds, muc=muc)
 
 
 def ban_tim_hang(request):
@@ -826,6 +885,7 @@ def ban_ds(request):
 
 
 @require_POST
+@tuan_tu
 def ban_mo(request):
     """Nạp 1 hóa đơn đã lưu lên form để xem / sửa (XEM từ DANH SÁCH)."""
     return _nap_phieu(request, (request.POST.get("trn_id") or "").strip())
@@ -834,7 +894,8 @@ def ban_mo(request):
 def _nap_phieu(request, trn, ghi_chu=""):
     """Nạp hóa đơn `trn` lên form — dùng chung: XEM từ DANH SÁCH (ban_mo) + QUÉT MÃ GĐB ở ô quét (ban_quet)."""
     try:
-        phieu = B.doc(trn)
+        c = S.client("doc_hoa_don")
+        phieu = B.doc(trn, c)
     except Exception as exc:
         return _loi(request, f"Không mở được hóa đơn: {exc}")
     if not phieu:
@@ -843,13 +904,13 @@ def _nap_phieu(request, trn, ghi_chu=""):
     # gold_bill (08/09/2026): nạp lại NV HỖ TRỢ + cách thanh toán (KK không giữ) và làm tươi dòng theo KK
     from . import gold_bill as GB
     from .models import GoldBill
-    gb = GoldBill.objects.filter(trn_id=trn).first()
+    gb = GoldBill.objects.filter(target=c.target, trn_id=trn).only(
+        "emp_sup_id", "pay_method", "bank_id", "tien_mat").first()
     if gb:
         g["emp_sup"], g["pay_method"], g["bank_id"] = gb.emp_sup_id, gb.pay_method, gb.bank_id
-        if gb.pay_method != "cash" or gb.tien_mat:
-            g["tien_mat"] = str(gb.tien_mat)
+        g["tien_mat"] = "" if gb.pay_method == "cash" else str(gb.tien_mat)
         cart.save(request, g)
-    GB.lam_tuoi_tu_kk(trn, phieu=phieu)
+    GB.lam_tuoi_tu_kk(trn, c=c, phieu=phieu)
     g = cart.get(request)
     __import__("apps.pos.ck_tra_khach", fromlist=["nap_tu_nhom"]).nap_tu_nhom(g)   # ô CK cho khách (19/09/2026)
     if g.get("pay_method") == "bank":                                               # CashPay·CardPay thật trên KK
@@ -926,6 +987,7 @@ def ban_xac_nhan(request, hanh_dong):
 
 
 @require_POST
+@tuan_tu
 def ban_thuc_hien(request, hanh_dong):
     """Thực hiện hành động trên đơn ĐÃ CHỐT sau khi passcode đúng + mốc khóa còn khớp.
     Mọi thứ ghi audit TRƯỚC khi gọi PMV; passcode sai / mốc lệch → không đụng gì trên KK."""
@@ -951,6 +1013,8 @@ def ban_thuc_hien(request, hanh_dong):
     if con:
         return render(request, "pos/_xac_nhan_modal.html", _xac_nhan_ctx(
             request, hanh_dong, loi=f"Sai passcode {PC_SAI_TOI_DA} lần — khóa nhập, thử lại sau {con} giây."))
+    if _passcode_chua_dat(request):
+        return render(request, "pos/_xac_nhan_modal.html", _xac_nhan_ctx(request, hanh_dong, loi=MSG_CHUA_PASSCODE))
     if not _passcode_dung(request, request.POST.get("passcode")):
         _audit(request, g, "PASSCODE_SAI", note=hd["audit"])
         con = _passcode_khoa(request)
@@ -1014,6 +1078,7 @@ def _kiem_truoc_khi_luu(request, g, ph):
 
 
 @require_POST
+@tuan_tu
 def ban_thanh_toan(request):
     """Lưu phiếu rồi CHỐT. GĐ chốt 03/09/2026: hóa đơn mới luôn mang ngày HÔM NAY."""
     g = cart.get(request)
@@ -1043,13 +1108,21 @@ def ban_thanh_toan(request):
         # Complete có thể thành công trước khi mất kết nối. Chỉ tiếp tục xác minh/kết sổ hóa đơn đó.
         if resume and resume['Status'] == 'C':
             doc = B.doc(g['trn_id'],c)
+            from .money_in import apply_verified_retail_on_checkout
+            apply_verified_retail_on_checkout(g['trn_id'],doc['bill_code'],doc['tong']['khach_tra'],target=c.target)
             from .mobile_invoice import apply_staged_retail
-            apply_staged_retail(g,target=c.target)
+            if g.get('mobile_order_info'):
+                from .mobile_online import save_checkout_metadata
+                save_checkout_metadata(g,g['trn_id'],doc['bill_code'],target=c.target)
+            else:
+                apply_staged_retail(g,target=c.target)
             B.chot(g['trn_id'],till_id=ph['till_id'],user_id=ph['user_id'],c=c)
             from . import ban_coc as BC
             ids = A.linked_ids(c,g['trn_id'])
             if ids: BC.hoan_tat(c,ids,request.user,trn_id=g['trn_id'],bill_code=doc['bill_code'])
-            cart.nap(request,B.doc(g['trn_id'],c))
+            resumed_cart=cart.nap(request,B.doc(g['trn_id'],c))
+            from . import gold_bill as GB
+            GB.upsert_tu_gio(resumed_cart,status=B.CHOT_ROI,is_del=False,user=request.user,target=c.target)
             cache.delete(khoa)
             return _pos_oob(request,{'tin':'Đã xác minh hóa đơn '+doc['bill_code']+' hoàn tất; không chốt lặp.'})
         if g.get('coc_ids'):
@@ -1090,7 +1163,8 @@ def ban_thanh_toan(request):
         # 📝 Phân loại HĐ lưu trước thanh toán: vendor Upd luôn đặt tiền khách đưa/trả lại về 0,
         # nên áp dữ liệu đã kiểm tra SAU B.luu và TRƯỚC Complete để PMV giữ đúng kết quả cuối.
         from .mobile_invoice import apply_staged_retail
-        apply_staged_retail(g,target=c.target)
+        if not g.get('mobile_order_info'):
+            apply_staged_retail(g,target=c.target)
         # Phiếu ĐẶT-CỌC (11/09/2026): gắn vào hóa đơn khi còn LƯU TẠM, ngay trước khi chốt. Gắn hỏng
         # giữa chừng thì dừng lại và kéo Tiền cọc về đúng phần đã gắn — bill.chot chặn nếu lệch.
         coc_ids = [str(x) for x in (g.get("coc_ids") or [])]
@@ -1105,10 +1179,13 @@ def ban_thanh_toan(request):
         # Hóa đơn mở SỬA giữ nguyên bằng chứng CK đã đối soát trong money_flow.
         # Sau khi proc _Upd lưu tổng mới, áp lại đúng CardPay đã nhận và phần còn
         # lại vào CashPay trước khi Complete; không yêu cầu khách chuyển lần nữa.
-        if g.get('sua_lai') and g.get('pay_method') == 'bank':
+        if g.get('trn_id'):
             from .money_in import apply_verified_retail_on_checkout
             apply_verified_retail_on_checkout(
                 kq['trn_id'], kq['bill_code'], kq['tong']['khach_tra'], target=c.target)
+        if g.get('mobile_order_info'):
+            from .mobile_online import save_checkout_metadata
+            save_checkout_metadata(g,kq['trn_id'],kq['bill_code'],target=c.target)
         B.chot(kq["trn_id"], till_id=ph["till_id"], user_id=ph["user_id"], c=c)
     except Exception as exc:
         if reservation and not reservation.invoice_id:
@@ -1132,13 +1209,14 @@ def ban_thanh_toan(request):
     # (chỉ IN bật) — ＋ ĐƠN MỚI để bán khách kế.
     emp_sup, pm, bank, tm = g.get("emp_sup") or "", g.get("pay_method") or "cash", g.get("bank_id") or "", g.get("tien_mat") or ""
     g2 = cart.nap(request, B.doc(kq["trn_id"], c))
-    g2["emp_sup"], g2["pay_method"], g2["bank_id"], g2["tien_mat"] = emp_sup, pm, bank, tm   # app-only giữ qua nap
+    g2["emp_sup"], g2["pay_method"], g2["bank_id"] = emp_sup, pm, bank
+    g2["tien_mat"] = "" if pm == "cash" else tm
     CK.giu(g, g2)                                                                  # ô CK cho khách cũng app-only
     if pm == "bank":
         CK.doc_tien_kk(g2)                                                         # CashPay·CardPay vừa chốt trên KK
     cart.save(request, g2)
     from . import gold_bill as GB
-    GB.upsert_tu_gio(g2, status=B.CHOT_ROI, is_del=False, user=request.user)       # ghi xuyên gold_bill
+    GB.upsert_tu_gio(g2, status=B.CHOT_ROI, is_del=False, user=request.user, target=c.target)
     tin = f"Đã thanh toán {kq['bill_code']} — {M.money_vn(kq['tong']['khach_tra'])}"
     # Tiệm trả khách bằng CK (19/09/2026): ghi nhóm CK nghiep_vu='doi' để đối soát như phiếu thâu. KK đã chốt rồi
     # nên lỗi MySQL ở đây KHÔNG được làm hỏng thanh toán — chỉ báo để SỬA/THANH TOÁN lại cho có nhóm.
@@ -1155,10 +1233,9 @@ def ban_thanh_toan(request):
         # THANH TOÁN & IN (GĐ chốt 08/09/2026 chiều — "chưa in ra giấy được"): CHỐT → IN THẲNG → FORM TRẮNG (như ĐƠN MỚI).
         # Tờ GĐB dựng ngay ở đây (in_html) nhét vào #pos-in qua OOB, JS in từ CHÍNH cửa sổ bán hàng — không popup,
         # không iframe (print() trong iframe ẩn bị Edge 152 bỏ qua dù iframe đã nạp + in/dem đã đếm — log Caddy máy quầy).
-        from django.template.loader import render_to_string
-        ctx_in, _err = _gdb_ctx(kq["trn_id"], "BAN_DOI" if g["doi"] else "BAN", "live")
-        if ctx_in:
-            extra["in_html"] = render_to_string("pos/_gdb_a5.html", ctx_in, request=request)
+        in_html, _ = _to_in_gdb(request, kq["trn_id"], "BAN_DOI" if g["doi"] else "BAN")
+        if in_html:
+            extra["in_html"] = in_html
             extra["tin"] = f"{tin} · đang in Giấy đảm bảo — form đã trắng cho khách kế"
         else:
             extra["loi_phieu"] = f"{tin} — nhưng KHÔNG dựng được tờ in; mở lại từ DANH SÁCH rồi bấm IN HÓA ĐƠN."
@@ -1181,14 +1258,25 @@ def ban_in_dem(request):
     snap = g if trn == g.get("trn_id") else {"trn_id": trn}
     _audit(request, snap, "IN", version=lan)
     from .models import GoldBill
-    GoldBill.objects.filter(trn_id=trn).update(so_lan_in=F("so_lan_in") + 1)   # tăng nguyên tử (2 máy in cùng lúc)
+    GoldBill.objects.filter(target=gateway.dich_hien_tai(), trn_id=trn).update(so_lan_in=F("so_lan_in") + 1)
     if request.GET.get("im") == "1":          # THANH TOÁN & IN: đếm im lặng, không toast (GĐ 08/09)
         return HttpResponse(status=204)
     return _pos_oob(request, {"tin": f"Đã ghi nhận IN lần {lan} · {datetime.datetime.now():%H:%M} — "
                                      f"{g.get('bill_code') or trn}"})
 
 
+def _to_in_gdb(request, trn, loai):
+    """Dựng tờ Giấy đảm bảo A5 để nhét vào #pos-in — MỘT đường duy nhất cho THANH TOÁN & IN và nút 🖨 IN của popup
+    (05/10/2026: trước đây mỗi nơi tự gọi `_gdb_ctx` + render). Trả (html, ctx); không dựng được → ("", None)."""
+    from django.template.loader import render_to_string
+    ctx_in, _err = _gdb_ctx(trn, loai if loai in ("BAN", "BAN_DOI") else "BAN", "live")
+    if not ctx_in:
+        return "", None
+    return render_to_string("pos/_gdb_a5.html", ctx_in, request=request), ctx_in
+
+
 @require_POST
+@tuan_tu
 def ban_in_thang(request):
     """Nút 🖨 IN trong popup Giấy đảm bảo (GĐ chốt 08/09/2026 chiều): chạy ĐÚNG thuật toán THANH TOÁN & IN —
     tờ GĐB nhét vào #pos-in in từ CHÍNH cửa sổ bán (khblInThang tự đếm lần in im=1) → ẨN popup (dong_modal)
@@ -1203,21 +1291,13 @@ def ban_in_thang(request):
             return _loi(request, "Hóa đơn đang SỬA / chưa thanh toán — THANH TOÁN xong mới in được Giấy đảm bảo.")
         if (g.get("ngay") or datetime.date.today().isoformat()) != datetime.date.today().isoformat():
             return _loi(request, "Hóa đơn ngày khác — chỉ xem, không in lại.", {"dong_modal": True})
-    ctx_in, _err = _gdb_ctx(trn, loai if loai in ("BAN", "BAN_DOI") else "BAN", "live")
-    if not ctx_in:
+    in_html, ctx_in = _to_in_gdb(request, trn, loai)
+    if not in_html:
         return _loi(request, "Không dựng được tờ in — thử lại hoặc mở lại đơn từ DANH SÁCH.")
-    from django.template.loader import render_to_string
-    in_html = render_to_string("pos/_gdb_a5.html", ctx_in, request=request)
     ma = (g.get("bill_code") if trn == g.get("trn_id") else "") or ctx_in["r"].get("BillCode") or trn
     cart.clear(request, giu_nv=False)
     return _pos_oob(request, {"tin": f"Đang in Giấy đảm bảo {ma} — đã mở phiếu trắng cho khách kế",
                               "vua_chot": trn, "in_html": in_html, "dong_modal": True})
-
-
-@require_POST
-def ban_huy(request):
-    """URL cũ (POST thẳng): XÓA phiếu nháp. Từ 08/09 chiều nút 🗑 XÓA đi qua popup XÁC NHẬN (xoa_nhap)."""
-    return _huy_nhap(request)
 
 
 def _huy_nhap(request, extra=None):
@@ -1260,6 +1340,8 @@ def bang_gia(request):
     Q.chan(request, "BANG_GIA")
     from . import prices
     ctx = prices.page_data()
+    from .price_dashboard import local_dashboard
+    ctx["price_dashboard"] = local_dashboard(ctx)
     ctx["edit_token"] = prices.edit_token(ctx["prices"], request.user.pk, ctx["sync_target"])
     return render(request, "pos/bang_gia.html", {"nav_active": "gia", **ctx})
 
@@ -1267,6 +1349,7 @@ def bang_gia(request):
 @require_POST
 def gia_cap_nhat(request):
     from . import prices
+    from django.urls import reverse
     ajax = request.headers.get('Accept') == 'application/json'
     try:
         batch = prices.save_prices(request.POST, request.user)
@@ -1296,9 +1379,15 @@ def gia_cap_nhat(request):
             return JsonResponse({'ok': False, 'error': 'Lần gửi trước đã được lưu. Hãy tải lại bảng giá để tiếp tục; không cần gửi lại giá cũ.'}, status=409)
         rows = batch.editor_rows
         return JsonResponse({'ok': True, 'rows': rows,
-                             'edit_token': prices.edit_token(rows, request.user.pk, 'mysql'),
-                             'message': 'Đã lưu giá. Hệ thống sử dụng bảng giá vừa lưu.'})
-    messages.success(request, 'Đã lưu bảng giá sử dụng cho bán, thâu và đặt cọc.')
+                             'edit_token': prices.edit_token(rows, request.user.pk, 'kk'),
+                             'sync_status': batch.status,
+                             'retry_url': reverse('pos:gia_dong_bo_lai', args=[batch.pk]) if batch.status != 'synced' else '',
+                             'message': 'Đã lưu MySQL và đồng bộ KK.' if batch.status == 'synced'
+                             else 'Đã lưu MySQL · Chưa đồng bộ KK: ' + batch.error})
+    if batch.status == 'synced':
+        messages.success(request, 'Đã lưu MySQL và đồng bộ KK.')
+    else:
+        messages.warning(request, 'Đã lưu MySQL · Chưa đồng bộ KK: ' + batch.error)
     return redirect("pos:bang_gia")
 
 
@@ -1306,7 +1395,11 @@ def gia_cap_nhat(request):
 def gia_dong_bo_lai(request, batch_id):
     from . import prices
     try:
-        prices.retry_sync(batch_id)
+        batch = prices.retry_sync(batch_id)
+        if batch.status == 'synced':
+            messages.success(request, 'Đã đồng bộ giá lên KK.')
+        else:
+            messages.warning(request, 'Chưa đồng bộ KK: ' + batch.error)
     except (prices.PriceError, prices.PriceBatch.DoesNotExist) as exc:
         messages.error(request, str(exc) if isinstance(exc, prices.PriceError) else "Không tìm thấy lô giá.")
     return redirect("pos:bang_gia")
@@ -1629,6 +1722,34 @@ def khach_qr_phan_tich(request):
 
 
 @require_POST
+def khach_qr_doc_anh(request):
+    """Đọc QR CCCD từ ảnh trong bộ nhớ; không lưu ảnh/RAW và không truy cập PMV."""
+    from django.http import JsonResponse
+
+    image = request.FILES.get("image")
+    if not image:
+        return JsonResponse({"error": "Chưa nhận được ảnh."}, status=400)
+    if image.size > 15 * 1024 * 1024:
+        return JsonResponse({"error": "Ảnh vượt quá 15 MB."}, status=413)
+    if not (image.content_type or "").lower().startswith("image/"):
+        return JsonResponse({"error": "Tệp gửi lên không phải ảnh."}, status=400)
+    try:
+        raw = QR.doc_anh(image.read())
+    except RuntimeError as exc:
+        return JsonResponse({"error": str(exc)}, status=503)
+    except Exception:
+        logger.exception("Không đọc được QR CCCD từ ảnh tải lên")
+        return JsonResponse({"error": "Không đọc được ảnh. Hãy chọn ảnh rõ hơn hoặc quét QR trực tiếp."}, status=400)
+    if not raw:
+        return JsonResponse({"error": "Không tìm thấy mã QR trong ảnh."}, status=422)
+    if raw.startswith('000201'):
+        return JsonResponse({'error': 'Ảnh có QR ngân hàng, không phải QR CCCD. Hãy chọn ở ô QR chuyển khoản.'}, status=422)
+    response = JsonResponse({"raw": raw})
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@require_POST
 def khach_luu(request):
     """UPSERT thật qua proc PMV; ảnh chỉ gửi sau khi dữ liệu khách đã COMMIT."""
     data, errors, warnings = C.clean_form(request.POST)
@@ -1859,6 +1980,7 @@ def _gdb_ctx(trn_id, loai, nguon="live"):
         lines = [{"ProductCode": x.get("ProductCode") or "", "ProductDesc": x.get("ProductDesc") or "",
                   "GoldCode": x.get("GoldCode") or "", "GoldLabel": M.tuoi(x.get("GoldCode") or ""),
                   "tl_text": _tl_chi(x.get("GoldReal"), x.get("PriceUnit") or "L"),
+                  "tl_hot_text": _tl_chi(x.get("DiamondWeight"), x.get("PriceUnit") or "L"),
                   "rate": x.get("SellRate"), "task": x.get("TaskPrice"), "amount": x.get("SellAmount")} for x in raw_lines]
         old_raw = c.query(
             "SELECT GoldCode, GoldWeight, DiamondWeight, TotalGoldWeight, BuyRate, BuyAmount, ProductCode, GhiChu "
@@ -2056,13 +2178,16 @@ def hoa_don_huy(request):
                 (B.huy_thau if loai == "THAU" else B.huy)(trn_id, user_id=_phien(request)["user_id"], c=c)
             else:
                 raise ValueError("Phiếu không ở trạng thái có thể hủy.")
+            if loai in ("BAN", "BAN_DOI") and trn_id.startswith("TRB"):
+                from . import gold_bill as GB
+                GB.danh_dau_xoa_ban(trn_id, target=c.target, bill_code=hd.get("BillCode"))
     except (ValueError, PmvProcError) as exc:
         return render(request, "pos/_hoa_don_xac_nhan.html", {"trn_id": trn_id, "loai": loai,
-            "action": action, "loi": S.error_message(exc)}, status=409)
+            "action": action, "loi": C.error_message(exc)}, status=409)
     except Exception as exc:
         logger.exception("Hủy hóa đơn thất bại: %s", trn_id)
         return render(request, "pos/_hoa_don_xac_nhan.html", {"trn_id": trn_id, "loai": loai,
-            "action": action, "loi": S.error_message(exc)}, status=503)
+            "action": action, "loi": C.error_message(exc)}, status=503)
     response = HttpResponse(status=204)
     response["HX-Trigger"] = json.dumps({"khblConfirmDone": {"message": "Đã " + ("hủy thanh toán" if action == "thanh_toan" else "hủy hóa đơn") + " " + (hd.get("BillCode") or trn_id)}}, ensure_ascii=True)
     return response

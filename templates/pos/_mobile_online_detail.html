@@ -1,0 +1,24 @@
+{% extends 'partials/modal_shell.html' %}{% load static pos_extras %}
+{% block modal_title %}Thông tin {{ order.bill_code }}{% endblock %}
+{% block modal_body %}
+<link rel="stylesheet" href="{% static 'css/mobile_online.css' %}?v=20261012.1">
+<div class="mo-bill-info">
+  {% if error %}<p class="mo-error" role="alert">{{ error }}</p>{% endif %}
+  {% if message %}<p class="mo-address-success" role="status">{{ message }}</p>{% endif %}
+  <div>Ngày lập: <b>{{ order.trn_date|date:'d/m/Y' }} {{ order.trn_time }}</b></div>
+  <div><b>{{ order.customer_name|default:'Khách lẻ' }}</b> - {{ order.phone|default:'—' }}</div>
+  <div>Địa chỉ: {{ kk_address|default:'—' }}</div>
+  {% if show_new_address %}<div>Đ/c mới: {{ order.address2|default:'—' }}</div>{% endif %}
+  {% if order.pickup_confirmed %}<div>Giao hàng: <b>{{ pickup_method_label }}</b>{% if order.pickup_employee_name %} · {{ order.pickup_employee_name }}{% endif %}</div><div>Phí ship: <b>{{ order.pickup_fee_total|tien_tran }}đ</b> · Tiệm: {{ order.pickup_fee_shop|tien_tran }}đ · Khách: {{ order.pickup_fee_customer|tien_tran }}đ</div>{% if order.pickup_method != 'store' %}<div>Người nhận: {{ order.pickup_receiver_name|default:'—' }} · {{ order.pickup_receiver_phone|default:'—' }}</div><div>Địa chỉ nhận: {{ order.pickup_receiver_address|default:'—' }}</div>{% endif %}{% endif %}
+  <div class="mo-matrix-scroll"><table class="mo-matrix mo-bill-items">
+    <thead><tr><th>Mã SP</th><th>Tên SP</th><th class="mo-money">TL vàng</th><th class="mo-money">T.Tiền</th></tr></thead>
+    <tbody>{% for item in items %}<tr><td>{{ item.product_code|default:'—' }}</td><td>{{ item.product_name|default:'—' }}</td><td class="mo-money">{{ item.gold_real_ly|tl_chi:item.price_unit }} {% if item.price_unit == 'G' or item.price_unit == 'K' %}g{% else %}chỉ{% endif %}</td><td class="mo-money">{{ item.sell_amount|tien_tran }}đ</td></tr>{% empty %}<tr><td colspan="4">Chưa có dữ liệu món hàng được lưu.</td></tr>{% endfor %}</tbody>
+    <tfoot><tr><th colspan="3">TỔNG: {{ totals.quantity|default_if_none:0|floatformat:'0' }} món</th><th class="mo-money">{{ totals.amount|default_if_none:0|tien_tran }}đ</th></tr></tfoot>
+  </table></div>
+  {% if order.pickup_image %}<div class="mo-pickup-photo"><small>Chứng từ giao nhận · {{ order.pickup_confirmed_by|default:'—' }} · {{ order.pickup_confirmed_at|date:'d/m/Y H:i'|default:'—' }}</small><a href="{% url 'pos:mobile_online_pickup_image' order.pk %}" target="_blank" rel="noopener"><img style="display:block;max-width:100%;max-height:240px;margin:auto;object-fit:contain" src="{% url 'pos:mobile_online_pickup_image' order.pk %}" alt="Ảnh chứng từ giao nhận"></a></div>{% endif %}
+</div>
+{% endblock %}
+{% block modal_foot %}
+<form class="mo-address-save" method="post" hx-post="{% url 'pos:mobile_online_detail' order.pk %}" hx-target="#modal-root" hx-sync="this:drop" hx-disabled-elt="find button">{% csrf_token %}<input type="hidden" name="address_token" value="{{ address_token }}"><button type="submit" class="khbl-btn khbl-btn--outline" {% if not can_update_address %}disabled{% endif %} title="Lưu địa chỉ 2 cấp vào hồ sơ khách trên KK">Cập nhật địa chỉ</button></form>
+<button type="button" class="khbl-btn khbl-btn--outline" onclick="closeKhblModal()">Đóng</button>
+{% endblock %}

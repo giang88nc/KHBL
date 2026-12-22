@@ -1,0 +1,148 @@
+{% extends 'base.html' %}{% load static pos_extras %}
+{% block title %}{% if scanning %}Kiểm kê sản phẩm{% else %}Kiểm kho{% endif %}{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/check_stock.css' %}?v=3">
+{% if stock_sessions %}
+<link rel="stylesheet" href="{% static 'css/check_stock_sessions.css' %}?v=2">
+<script defer src="{% static 'js/check_stock_sessions.js' %}?v=2"></script>
+{% endif %}
+<script defer src="{% static 'js/check_stock.js' %}?v=4"></script>
+{% endblock %}
+{% block page_head %}{% endblock %}
+{% block content %}
+<section class="stock num" id="stock" data-target="{{ target }}" data-status="{% url 'pos:check_stock_status' %}"
+         data-scan="{% url 'pos:check_stock_scan' %}" data-mode="{% if scanning %}scan{% else %}summary{% endif %}">
+  <svg class="stk-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="stk-box" viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4"/></symbol>
+      <symbol id="stk-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="stk-time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="stk-barcode" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M6 8v8m3-8v8m4-8v8m2-8v8m3-8v8"/></symbol>
+      <symbol id="stk-rotate" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></symbol>
+      <symbol id="stk-forward" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    </defs>
+  </svg>
+  <header class="stk-heading">
+    <div>
+      <a href="{% if scanning %}{% url 'pos:check_stock' %}{% else %}{% url 'pos:bao_cao' %}{% endif %}" class="stk-back">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></svg>{% if scanning %}Tổng quan kho{% else %}Báo cáo{% endif %}
+      </a>
+      <h1>{% if scanning %}Kiểm kê sản phẩm{% else %}Kiểm kho{% endif %}</h1>
+    </div>
+    <div class="stk-actions">
+      <span class="stk-sync" id="stk-sync" role="status">Đang kết nối</span>
+      <button class="stk-btn stk-refresh" id="stk-refresh" aria-label="Đồng bộ lại kho" title="Đồng bộ lại kho"><svg aria-hidden="true"><use href="#stk-rotate"/></svg></button>
+      {% if scanning %}
+        {% if can_reset %}<button class="stk-btn" id="stk-reset" data-url="{% url 'pos:check_stock_reset' %}" disabled><svg aria-hidden="true"><use href="#stk-rotate"/></svg>Kiểm lại</button>{% endif %}
+      {% else %}
+        <a class="stk-btn stk-primary" id="stk-start" href="{% url 'pos:check_stock_scan' %}"><svg aria-hidden="true"><use href="#stk-barcode"/></svg>Kiểm kê sản phẩm</a>
+      {% endif %}
+    </div>
+  </header>
+  <div class="stk-alert" id="stk-alert" role="alert" hidden></div>
+  {% if stock_sessions %}{% include 'pos/_check_stock_sessions.html' %}{% endif %}
+  <div class="stk-summary">
+    <a data-scope="" href="{% url 'pos:check_stock_scan' %}" class="stk-total"><span><svg aria-hidden="true"><use href="#stk-box"/></svg></span><div><span id="stk-total-label">Tổng tồn kho</span><b id="stk-total">—</b></div></a>
+    <a data-scope="done" href="{% url 'pos:check_stock_scan' %}?state=done" class="stk-done"><span><svg aria-hidden="true"><use href="#stk-check"/></svg></span><div>Đã kiểm<b id="stk-done">—</b></div></a>
+    <a data-scope="todo" href="{% url 'pos:check_stock_scan' %}?state=todo" class="stk-todo"><span><svg aria-hidden="true"><use href="#stk-time"/></svg></span><div><span id="stk-todo-label">Chưa kiểm</span><b id="stk-todo">—</b></div></a>
+    <div class="stk-completion">
+      <div>Tiến độ kiểm kê<b id="stk-percent">—</b></div>
+      <progress id="stk-progress" aria-label="Tiến độ kiểm kê" max="100" value="0"></progress>
+    </div>
+  </div>
+  {% if scanning %}
+    <section class="stk-box stk-scanner" id="stk-scanner">
+      {% csrf_token %}
+      {% if can_scan %}
+      <form id="stk-form" method="post" action="{% url 'pos:check_stock_update' %}" autocomplete="off">
+        <label for="stk-code"><svg aria-hidden="true"><use href="#stk-barcode"/></svg></label>
+        <input type="text" id="stk-code" name="code" maxlength="100" spellcheck="false" autocapitalize="characters"
+               placeholder="Quét hoặc nhập mã sản phẩm" aria-label="Mã sản phẩm cần kiểm" required disabled>
+        <button class="stk-btn stk-primary" id="stk-submit" disabled>Xác nhận <span>↵</span></button>
+      </form>
+      <div class="stk-scan-info">
+        <div id="stk-result" role="status">Đang tải dữ liệu kho…</div>
+        <div class="stk-scan-actions"><span id="stk-pending"></span><button id="stk-log-btn" hidden>Lịch sử quét</button></div>
+      </div>
+      <ol id="stk-log" hidden></ol>
+      {% else %}<div id="stk-result" role="status">Bạn có quyền xem kho. Cần quyền Tạo / sửa báo cáo để quét mã.</div>{% endif %}
+    </section>
+    <section class="stk-box stk-list">
+      <div class="stk-tools"><h2>Danh sách sản phẩm <small id="stk-count"></small></h2>
+        <div class="stk-tabs" aria-label="Lọc trạng thái kiểm kê">
+          <button data-state="" aria-pressed="true">Tất cả</button>
+          <button data-state="todo" id="stk-todo-tab" aria-pressed="false">Chưa kiểm</button>
+          <button data-state="done" aria-pressed="false">Đã kiểm</button>
+        </div>
+      </div>
+      <div class="stk-filters">
+        <label class="stk-search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="stk-search" aria-label="Tìm trong danh sách" placeholder="Tìm tên hoặc mã đã kiểm" autocomplete="off">
+        </label>
+        <select id="stk-gold" aria-label="Loại vàng"><option value="">Tất cả loại vàng</option></select>
+        <select id="stk-group" aria-label="Nhóm vàng"><option value="">Tất cả nhóm vàng</option></select>
+        <select id="stk-section" aria-label="Quầy"><option value="">Tất cả quầy</option></select>
+        <button class="stk-clear" id="stk-clear">Xóa lọc</button>
+      </div>
+      <div class="stk-scroll">
+        <table class="stk-table">
+          <thead><tr><th>Mã sản phẩm</th><th>Tên sản phẩm</th><th>Loại vàng</th><th>Nhóm vàng</th><th>Quầy</th>
+            <th class="stk-num">TL tổng</th><th class="stk-num">TL hột</th><th class="stk-num">TL vàng</th>
+            <th>Trạng thái</th>{% if can_reset %}<th id="stk-reset-head"><span class="sr">Kiểm lại</span></th>{% endif %}</tr></thead>
+          <tbody id="stk-rows"></tbody>
+        </table>
+      </div>
+      <div class="stk-pager"><span id="stk-range"></span><div>
+        <button class="stk-btn" id="stk-prev" aria-label="Trang trước" disabled>‹</button>
+        <span id="stk-page"></span>
+        <button class="stk-btn" id="stk-next" aria-label="Trang sau" disabled>›</button>
+      </div></div>
+    </section>
+    {% if can_reset %}
+    <dialog class="stk-dialog" id="stk-dialog" aria-labelledby="stk-confirm-title">
+      <h2 id="stk-confirm-title">Kiểm lại sản phẩm?</h2>
+      <p id="stk-confirm-text"></p>
+      <p>Dấu kiểm trong kho dùng chung cho tất cả máy và phiếu đặt cọc liên quan. Lịch sử của các phiên khác vẫn giữ nguyên.</p>
+      <div><button class="stk-btn" id="stk-cancel" autofocus>Hủy</button>
+      <button class="stk-btn stk-danger" id="stk-confirm">Xóa dấu kiểm</button></div>
+    </dialog>
+    {% endif %}
+  {% else %}
+    <div class="stk-layout">
+      <aside class="stk-box stk-breakdown">
+        <h2>Cơ cấu tồn kho</h2>
+        <div class="stk-ring" id="stk-ring" aria-hidden="true"><div><b id="stk-ring-count">—</b><span>sản phẩm</span></div></div>
+        <div id="stk-legend" aria-label="Lọc theo loại vàng"></div>
+        <div class="stk-weight"><span>Trọng lượng vàng</span><b id="stk-net">—</b></div>
+      </aside>
+      <section class="stk-box stk-analysis">
+        <div class="stk-tools"><h2 id="stk-analysis-title">Thống kê tồn kho</h2>
+          <div class="stk-tabs" aria-label="Thống kê theo">
+            <button data-by="matrix" aria-pressed="true">{% icon 'tong' 14 %} Ma trận</button>
+            <button data-by="group" aria-pressed="false">Nhóm vàng</button>
+            <button data-by="gold" aria-pressed="false">Loại vàng</button>
+            <button data-by="section" aria-pressed="false">Quầy</button>
+          </div>
+        </div>
+        <div class="stk-context">
+          <button id="stk-chip" hidden></button>
+          <span id="stk-detail"></span>
+        </div>
+        <div class="stk-scroll" tabindex="0" role="region" aria-labelledby="stk-analysis-title">
+          <table class="stk-matrix" id="stk-matrix" aria-label="Tồn kho theo nhóm và loại vàng">
+            <thead></thead>
+            <tbody></tbody>
+            <tfoot></tfoot>
+          </table>
+          <table class="stk-table stk-stats" id="stk-stats" hidden>
+            <thead><tr><th id="stk-column">Nhóm vàng</th><th>Tồn kho</th><th>Đã kiểm</th><th>Chưa kiểm</th>
+              <th>TL tổng</th><th>TL vàng</th><th>Tiến độ</th><th><span class="sr">Chi tiết</span></th></tr></thead>
+            <tbody id="stk-rows"></tbody><tfoot id="stk-sum"></tfoot>
+          </table>
+        </div>
+      </section>
+    </div>
+  {% endif %}
+  <noscript>Cần bật JavaScript để đồng bộ và kiểm kê sản phẩm.</noscript>
+</section>
+{% endblock %}

@@ -6,6 +6,7 @@ No cookies, passwords, or target-selection supplied by browser clients.
 import hashlib
 import hmac
 import json
+import logging
 import re
 import threading
 import time
@@ -39,6 +40,39 @@ def version(row):
 def save(payload,user,client,files=None):
     if not C.duoc_sua(user):
         raise PermissionError('Tài khoản chưa có quyền sửa khách hàng trong hệ thống.')
+    return _save(payload,user,client,files)
+
+
+def mobile_order_address_allowed(request):
+    """Permission limited to the authenticated mobile order address action."""
+    from .quyen import duoc
+    return (request.user.is_authenticated and request.path.startswith('/banle/mobile/online/')
+            and (getattr(request,'khbl_mobile_admin',False)
+                 or duoc(request.user,'CHUYEN_KHOAN','can_edit')))
+
+
+def save_mobile_order_address(request,order,signed):
+    """No caller-supplied customer form: only the saved address of this order."""
+    from django.core import signing
+    from .models import MobileOrderMetadata
+    from .mobile_online import _can_update_address
+    if not mobile_order_address_allowed(request):
+        raise PermissionError('Chưa có quyền cập nhật địa chỉ trên phiếu mobile.')
+    grant=signing.loads(signed,salt='mobile-order-address',max_age=1800)
+    current_order=MobileOrderMetadata.objects.defer('pickup_image').get(pk=order.pk,source_deleted=False)
+    if (grant.get('user_id'),grant.get('order_id'),grant.get('customer_id'),grant.get('address'))!=(
+            request.user.pk,str(current_order.pk),current_order.customer_id,current_order.address2.strip()):
+        raise ValueError('Phiên cập nhật, khách hoặc địa chỉ mới đã thay đổi. Đóng và mở lại phiếu.')
+    if not current_order.customer_id or not _can_update_address(grant.get('source_address',''),grant['address']):
+        raise ValueError('Địa chỉ KK đã có đầy đủ địa chỉ mới; không cần cập nhật.')
+    client=PmvClient(target='kk',tag='mobile-order-address:'+str(request.user.pk))
+    return _save({'token':grant['token'],'version':grant['version'],
+                  'form':{'CustID':current_order.customer_id,'Address':grant['address']}},
+                 request.user,client)
+
+
+def _save(payload,user,client,files=None):
+    """Shared write with durable receipt; exposed through scoped permission checks."""
     token=payload.get('token','')
     if not re.fullmatch(r'[A-Za-z0-9_-]{20,80}',token):
         raise ValueError('Mã yêu cầu lưu không hợp lệ.')
@@ -146,6 +180,32 @@ def dispatch(payload,user,target):
             warning='QR không có tên chủ tài khoản. Nhập và đối chiếu tên người nhận.'
         return {'qr_image':_qr_png_b64(text),'bank_name':result['bank_ten'],'bank_code':result['bank_code'],'bank_account':result['account'],
                 'bank_holder':holder,'warning':warning,'bank_holder_source':'qr' if result['ten'] else ('history' if holder and not suggested else ('customer' if holder else 'missing'))}
+    if action=='camera_photos':
+        from .quyen import duoc
+        import base64
+        import uuid
+        if not C.duoc_xem(user) or not any(duoc(user,module) for module in ('KHACH_HANG','BAN_HANG','THAU_VAO','DAT_COC')):
+            raise PermissionError('Tài khoản chưa được cấp quyền xem thư viện ảnh Camera.')
+        from .mobile_camera import available_photos
+        rows = available_photos()
+        photo_id=str(payload.get('photo_id') or '').strip()
+        if photo_id:
+            try:photo_id=str(uuid.UUID(photo_id))
+            except (ValueError,AttributeError):raise ValueError('Mã ảnh Camera không hợp lệ.') from None
+            fields=('qr_state','qr_text') if payload.get('qr_text') else ('thumbnail' if payload.get('thumbnail') else 'jpeg',)
+            photo=rows.only('id',*fields).filter(pk=photo_id).first()
+            if not photo:raise ValueError('Ảnh đã xóa hoặc hết hạn.')
+            if payload.get('qr_text'):
+                from .mobile_camera import photo_qr_text
+                try:
+                    return {'qr_text':photo_qr_text(photo)}
+                except RuntimeError as exc:
+                    raise ValueError(str(exc)) from exc
+            field='thumbnail' if payload.get('thumbnail') else 'jpeg'
+            return {'jpeg':base64.b64encode(bytes(getattr(photo,field))).decode('ascii')}
+        photos=rows.only('id','filename','created_at','employee_name','qr_state').order_by('-created_at')[:40]
+        return {'photos':[{'id':str(photo.pk),'filename':photo.filename,'created_at':photo.created_at.isoformat(),
+                           'employee_name':photo.employee_name,'qr_state':photo.qr_state} for photo in photos]}
     if action=='employees':
         return {'rows':client.query("SELECT EmpID,EmpName FROM T_EMPLOYEE WITH (NOLOCK) WHERE ISNULL(Active,'1')='1' ORDER BY EmpName,EmpID")}
     if action=='pawn_images':
@@ -191,10 +251,26 @@ def dispatch(payload,user,target):
         return {'ids':[r['CustID'] for r in rows]}
     if action=='batch':
         ids=payload.get('ids',[])
-        if not isinstance(ids,list) or len(ids)>200:raise ValueError('Tối đa 200 khách/lần.')
+        # SQL Server 2005 caps a statement at 2,100 parameters. Keep headroom
+        # while allowing KHCD to hydrate its full active-loan list in one read.
+        if not isinstance(ids,list) or len(ids)>1000:raise ValueError('Tối đa 1.000 khách/lần.')
         if not ids:return {'rows':[]}
-        return {'rows':client.query('SELECT '+FIELDS+' FROM I_CUSTOMER WITH (NOLOCK) WHERE CustID IN ('+
+        # KHCD must never authorize an offline release using an uncommitted identity.
+        committed=payload.get('for_offline') is True
+        hint='WITH (READCOMMITTED)' if committed else 'WITH (NOLOCK)'
+        return {'rows':client.query('SELECT '+FIELDS+' FROM I_CUSTOMER '+hint+' WHERE CustID IN ('+
+            ','.join('?' for _ in ids)+')',tuple(str(x) for x in ids)),'can_edit':C.duoc_sua(user),
+            'committed':committed}
+    if action=='batch_sms':
+        ids=payload.get('ids',[])
+        if not isinstance(ids,list) or len(ids)>1000:raise ValueError('Tối đa 1.000 khách/lần.')
+        if not ids:return {'rows':[]}
+        # SMS only needs the current name and gender; document_contacts owns
+        # the selected phone. Keep this payload narrow on the slow SQL Server link.
+        return {'rows':client.query('SELECT CustID,CustName,Gender FROM I_CUSTOMER WITH (NOLOCK) WHERE CustID IN ('+
             ','.join('?' for _ in ids)+')',tuple(str(x) for x in ids))}
+    if action=='permissions':
+        return {'can_edit':C.duoc_sua(user)}
     if action=='directory':
         # Only used during reconciliation; never uses TOP 1 to establish identity.
         rows=client.query('SELECT '+FIELDS+' FROM I_CUSTOMER WITH (NOLOCK)')
@@ -214,6 +290,20 @@ class Application:
         try:
             if environ.get('PATH_INFO')=='/health' and environ.get('REQUEST_METHOD')=='GET':
                 result={'app':'KHBL Customer Bridge','target':self.target}
+            elif (environ.get('PATH_INFO')=='/health/kk' and environ.get('REQUEST_METHOD')=='GET'
+                  and environ.get('REMOTE_ADDR') in ('127.0.0.1','::1')):
+                from apps.pmv.gateway import pmv_read
+                result={'app':'KHBL Customer Bridge','target':self.target}
+                for field,table in (('employees','T_EMPLOYEE'),('customers','I_CUSTOMER')):
+                    try:
+                        pmv_read('SELECT TOP 1 1 AS ok FROM '+table+' WITH (NOLOCK)',
+                                 tag='khcd_health',target=self.target,audit=False,timeout=1,query_timeout=1)
+                        result[field]=True
+                    except Exception:
+                        result[field]=False
+                        if field=='employees':
+                            result['customers']=False
+                            break
             else:
                 if environ.get('REMOTE_ADDR') not in ('127.0.0.1','::1') or environ.get('PATH_INFO')!='/v1/customers' or environ.get('REQUEST_METHOD')!='POST':
                     raise PermissionError('Không được truy cập.')
@@ -237,6 +327,9 @@ class Application:
         except PermissionError as error:status=403;result={'error':str(error)}
         except (ValueError,TypeError) as error:status=400;result={'error':str(error)}
         except Exception:
+            payload_for_log=locals().get('payload')
+            action_for_log=payload_for_log.get('action','unknown') if isinstance(payload_for_log,dict) else 'unknown'
+            logging.getLogger(__name__).exception('KHCD bridge failed while handling action=%s',action_for_log)
             status=503;result={'error':'Chưa đọc/ghi được nguồn khách KK. Không tự chuyển sang khách CĐ; kiểm tra biên nhận nếu vừa lưu.'}
         finally:close_old_connections()
         body=json.dumps(result,cls=DjangoJSONEncoder,ensure_ascii=False).encode()

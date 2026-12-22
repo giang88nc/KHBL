@@ -1,72 +1,172 @@
 {% extends "base.html" %}{% load static pos_extras %}
-{% block title %}Bảng giá{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/bang_gia.css' %}?v=20260912.local-prices">{% endblock %}
-{% block page_title %}Bảng giá vàng{% endblock %}
-{% block page_sub %}Quản lý giá mua vào và bán ra sử dụng trong hệ thống.{% endblock %}
-{% block page_tools %}
-<button id="gia-sync-pmv-report" class="khbl-btn khbl-btn--gold pg-gia__sync is-checking" type="button" hx-get="{% url 'pos:gia_sync_pmv_report_xem' %}" hx-target="#modal-root" title="Đối chiếu và đồng bộ PMV Report"><span class="pg-gia__sync-icon" data-sync-icon>…</span><span data-sync-label>KIỂM TRA REPORT</span></button>
-<button id="gia-sync-kk" class="khbl-btn khbl-btn--outline pg-gia__sync is-checking" type="button" hx-get="{% url 'pos:gia_sync_kk_xem' %}" hx-target="#modal-root" title="Đối chiếu và đồng bộ giá KK"><span class="pg-gia__sync-icon" data-sync-icon>…</span><span data-sync-label>KIỂM TRA KK</span></button>
+{% block title %}Bảng giá vàng{% endblock %}
+{% block main_mod %} khbl-main--prices{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/bang_gia.css' %}?v=20261019.reference-recovery1">{% endblock %}
+{% block page_head %}
+<header class="price-head">
+  <div class="price-head__brand"><span class="price-head__mark" aria-hidden="true">◇</span><div><span class="price-eyebrow">KIM HẠNH II <i></i> PRICE DESK</span><h1>Bảng giá vàng<span class="price-live"><i></i> ĐIỀU HÀNH</span></h1></div></div>
+  <div class="price-head__tools">
+    <span class="price-head__time" id="price-last-update">Giá đã lưu · {{ price_updated_at|date:"H:i · d/m" }}</span>
+    <button id="gia-sync-pmv-report" class="khbl-btn pg-gia__sync is-checking" type="button" hx-get="{% url 'pos:gia_sync_pmv_report_xem' %}" hx-target="#modal-root" title="Đối chiếu PMV Report"><span class="pg-gia__sync-icon" data-sync-icon>…</span><span data-sync-label>REPORT</span></button>
+    <button id="gia-sync-kk" class="khbl-btn pg-gia__sync is-checking" type="button" hx-get="{% url 'pos:gia_sync_kk_xem' %}" hx-target="#modal-root" title="Đối chiếu KK"><span class="pg-gia__sync-icon" data-sync-icon>…</span><span data-sync-label>KK</span></button>
+  </div>
+</header>
+<div class="sr" aria-label="Chi tiết đối chiếu nguồn">
+  <div id="gia-pmv-report-status" data-status-url="{% url 'pos:gia_pmv_report_trang_thai' %}" data-sync-button="gia-sync-pmv-report" data-sync-source="REPORT" role="status"></div>
+  <div id="gia-kk-status" data-status-url="{% url 'pos:gia_kk_trang_thai' %}" data-sync-button="gia-sync-kk" data-sync-source="KK" role="status"></div>
+</div>
 {% endblock %}
 {% block content %}
-<div class="pg-gia">
-  <section class="pg-gia__source-card">
-    <div><span class="pg-gia__eyebrow">GIÁ SỬ DỤNG TRONG HỆ THỐNG</span><strong>Chủ động cập nhật giá tại quầy</strong><p>Lưu riêng từng loại hoặc lưu tất cả thay đổi. Giá đã lưu áp dụng cho các phép tính mới.</p></div>
-    <div class="pg-gia__source-badges"><span>{{ prices|length }} loại vàng</span><span>Giá mua &amp; giá bán</span><span class="pg-gia__source-active">● Bảng giá chính</span></div>
-  </section>
-  <section class="pg-gia__sync-state" aria-label="Trạng thái đồng bộ giá">
-    <div id="gia-pmv-report-status" class="pg-gia__kk-wrap" data-status-url="{% url 'pos:gia_pmv_report_trang_thai' %}" data-sync-button="gia-sync-pmv-report" data-sync-source="REPORT" role="status">Đang kiểm tra PMV Report…</div>
-    <div id="gia-kk-status" class="pg-gia__kk-wrap" data-status-url="{% url 'pos:gia_kk_trang_thai' %}" data-sync-button="gia-sync-kk" data-sync-source="KK" role="status">Đang kiểm tra giá KK…</div>
-  </section>
+<div class="pg-gia price-desk" data-reference-owner="{{ request.user.pk }}" data-dashboard-url="{% url 'pos:gia_dashboard_data' %}" data-market-url="{% url 'pos:gia_market_data' %}" data-fx-url="{% url 'pos:gia_fx_data' %}" data-world-url="{% url 'pos:gia_world_data' %}" data-exim-url="{% url 'pos:gia_exim_data' %}" data-history-url="{% url 'pos:gia_history_data' %}">
   {% if price_error %}<div class="pg-gia__error" role="alert">{{ price_error }}</div>{% endif %}
   {% if last_batch and last_batch.status != 'synced' and last_batch.status != 'saved' %}
-  <div class="pg-gia__result" role="alert">
-    <div><b>Đã lưu MySQL nhưng chưa hoàn tất đồng bộ.</b><small>{{ last_batch.created_at|date:"d/m/Y H:i:s" }} · {{ last_batch.error }}</small></div>
-    <form method="post" action="{% url 'pos:gia_dong_bo_lai' last_batch.id %}">{% csrf_token %}<button class="khbl-btn" type="submit">Thử lại</button></form>
-  </div>{% endif %}
-  
-  <form id="gia-form" method="post" action="{% url 'pos:gia_cap_nhat' %}">
-    {% csrf_token %}<input type="hidden" name="edit_token" value="{{ edit_token }}">
-    <section class="khbl-card pg-gia__editor" aria-labelledby="gia-heading">
-      <div class="pg-gia__toolbar">
-        <div><h2 class="khbl-page__title" id="gia-heading">CẬP NHẬT GIÁ</h2><p>Nhập số tiền bằng đồng · chọn Ghim để đưa lên bảng niêm yết.</p></div>
-        <div class="pg-gia__actions">
-          <button class="khbl-btn khbl-btn--outline" type="button" id="gia-view" data-board-url="{% url 'pos:gia_xem_bang' %}">XEM BẢNG</button>
-          <button class="khbl-btn khbl-btn--gold" type="submit" id="gia-submit" {% if not prices %}disabled{% endif %}>LƯU TẤT CẢ</button>
+  <div id="gia-save-result" class="pg-gia__result" role="alert"><div><b>MySQL đã lưu · KK chưa đồng bộ</b><small>{{ last_batch.error }}</small></div><form method="post" action="{% url 'pos:gia_dong_bo_lai' last_batch.id %}">{% csrf_token %}<button class="khbl-btn" type="submit">Thử lại KK</button></form></div>
+  {% endif %}
+  <section class="price-metrics" aria-label="Thống kê giá đã lưu">
+    <article class="price-metric"><div><span class="price-metric__dot price-metric__dot--buy"></span><span>THÂU VÀO <b data-focus-name>9999</b></span></div><strong class="num" id="metric-buy">—</strong><small id="metric-buy-note">Giá đã lưu trên MySQL</small><svg class="price-mini" data-mini="buy" viewBox="0 0 100 24" aria-hidden="true"></svg></article>
+    <article class="price-metric"><div><span class="price-metric__dot"></span><span>BÁN RA <b data-focus-name>9999</b></span></div><strong class="num" id="metric-sell">—</strong><small id="metric-sell-note">Giá đã lưu trên MySQL</small><svg class="price-mini" data-mini="sell" viewBox="0 0 100 24" aria-hidden="true"></svg></article>
+    <article class="price-metric"><div><span class="price-metric__dot price-metric__dot--spread"></span><span>CHÊNH MUA / BÁN</span></div><strong class="num" id="metric-spread">—</strong><small id="metric-margin">—</small><span class="price-metric__symbol" aria-hidden="true">↔</span></article>
+    <article id="metric-sjc" class="price-metric price-metric--dark price-metric--sjc"><div><span class="price-metric__dot"></span><span>VÀNG MIẾNG SJC</span><a href="https://sjc.com.vn/gia-vang-online" target="_blank" rel="noopener noreferrer" aria-label="Mở nguồn giá SJC chính thức">↗</a></div><div class="sjc-kpi-prices"><span><small>MUA</small><b id="metric-sjc-buy" class="num">—</b></span><span><small>BÁN</small><b id="metric-sjc-sell" class="num">—</b></span></div><small id="metric-sjc-at">Chờ nguồn SJC · đ/lượng</small></article>
+  </section>
+  <div class="price-workspace">
+    <form id="gia-form" method="post" action="{% url 'pos:gia_cap_nhat' %}">
+      {% csrf_token %}<input type="hidden" name="edit_token" value="{{ edit_token }}">
+      <section class="khbl-card pg-gia__editor" aria-labelledby="gia-heading">
+        <div class="pg-gia__toolbar">
+          <div><span class="price-eyebrow">NIÊM YẾT TẠI QUẦY</span><h2 id="gia-heading">Giá mua &amp; giá bán <button id="price-history-open" class="price-history-open" type="button" aria-haspopup="dialog">LỊCH SỬ</button></h2></div>
+          <div class="pg-gia__actions"><button class="khbl-btn khbl-btn--outline" type="button" id="gia-view" data-board-url="{% url 'pos:gia_xem_bang' %}">XEM BẢNG ↗</button><button class="khbl-btn khbl-btn--gold" type="submit" id="gia-submit" disabled>LƯU TẤT CẢ</button></div>
         </div>
-      </div>
-      <div class="pg-gia__scroll"><table class="pg-gia__table">
-        <caption class="sr">Chỉnh sửa giá mua, giá bán, ghim và thứ tự hiển thị</caption>
-        <thead><tr><th scope="col">Thứ tự</th><th scope="col">Ghim bảng</th><th scope="col">Loại vàng</th><th scope="col" class="right pg-gia__buy">Giá mua (₫)<small>Tiệm mua vào</small></th><th scope="col" class="right">Giá bán (₫)<small>Tiệm bán ra</small></th><th scope="col" class="right">Chênh lệch</th><th scope="col">Cập nhật</th><th scope="col">Thao tác</th></tr></thead>
-        <tbody>{% for r in prices %}
+        <div class="pg-gia__scroll price-editor-scroll"><table class="pg-gia__table">
+          <caption class="sr">Giá theo đơn vị tại từng dòng, lưu từng loại hoặc lưu tất cả và đồng bộ KK</caption>
+          <colgroup><col class="price-col-order"><col class="price-col-pin"><col class="price-col-name"><col class="price-col-money"><col class="price-col-money"><col class="price-col-spread"><col class="price-col-time"><col class="price-col-action"></colgroup>
+          <thead><tr><th scope="col">STT</th><th scope="col">Ghim</th><th scope="col">Loại vàng</th><th scope="col" class="right pg-gia__buy">Thâu vào <small>đồng / đơn vị</small></th><th scope="col" class="right">Bán ra <small>đồng / đơn vị</small></th><th scope="col" class="right">Chênh lệch</th><th scope="col">Cập nhật</th><th scope="col" class="right">Lưu</th></tr></thead>
+          <tbody>{% for r in prices %}
           <tr data-price-row data-gold-type="{{ r.gold_type }}" data-search="{{ r.gold_type }} {{ r.gold_name }}">
             <td><input type="hidden" name="row_id" value="{{ r.id }}"><input class="pg-gia__order num" type="number" name="position_{{ r.id }}" min="1" max="9999" step="1" required value="{{ r.position }}" aria-label="Số thứ tự {{ r.gold_name }}"></td>
-            <td><label class="pg-gia__pin"><input type="checkbox" name="pinned_{{ r.id }}" {% if r.pinned %}checked{% endif %} aria-label="Ghim {{ r.gold_name }}"><span>Ghim</span></label></td>
-            <th scope="row"><span class="pg-gia__gold">{{ r.gold_type }}</span><span class="pg-gia__name">{{ r.gold_name }}{% if not r.unit_choice %} · /{{ r.unit }}{% endif %}</span>{% if r.unit_choice %}<select class="pg-gia__unit" name="unit_{{ r.id }}" required aria-label="Đơn vị giá {{ r.gold_name }}"><option value="">Chọn đơn vị…</option><option value="gram" {% if r.unit == "gram" %}selected{% endif %}>Đồng/gram</option><option value="chỉ" {% if r.unit == "chỉ" %}selected{% endif %}>Đồng/chỉ</option></select>{% endif %}</th>
-            <td class="right"><input class="pg-gia__amount num pg-gia__buy" name="buy_{{ r.id }}" data-amount="buy" inputmode="numeric" required pattern="[0-9]+|[0-9]{1,3}(\.[0-9]{3})+" maxlength="15" value="{% if r.buy_input != None %}{{ r.buy_input }}{% else %}{{ r.buy|tien_tran }}{% endif %}" aria-label="Giá mua {{ r.gold_name }}"></td>
+            <td><label class="pg-gia__pin"><input type="checkbox" name="pinned_{{ r.id }}" {% if r.pinned %}checked{% endif %} aria-label="Ghim {{ r.gold_name }}"><span class="sr">Ghim</span></label></td>
+            <th scope="row"><button class="pg-gia__gold" type="button" data-select-gold="{{ r.gold_type }}" title="Xem thống kê {{ r.gold_name }}">{{ r.gold_type }}</button><span class="pg-gia__name">{{ r.gold_name }}</span>{% if r.unit_choice %}<select class="pg-gia__unit" name="unit_{{ r.id }}" required aria-label="Đơn vị giá {{ r.gold_name }}"><option value="">Đơn vị…</option><option value="gram" {% if r.unit == "gram" %}selected{% endif %}>đ / gram</option><option value="chỉ" {% if r.unit == "chỉ" %}selected{% endif %}>đ / chỉ</option></select>{% else %}<small class="pg-gia__unit-label">đ / {{ r.unit }}</small>{% endif %}</th>
+            <td class="right"><input class="pg-gia__amount num pg-gia__buy" name="buy_{{ r.id }}" data-amount="buy" inputmode="numeric" required pattern="[0-9]+|[0-9]{1,3}(\.[0-9]{3})+" maxlength="15" value="{% if r.buy_input != None %}{{ r.buy_input }}{% else %}{{ r.buy|tien_tran }}{% endif %}" aria-label="Giá thâu {{ r.gold_name }}"></td>
             <td class="right"><input class="pg-gia__amount num" name="sell_{{ r.id }}" data-amount="sell" inputmode="numeric" required pattern="[0-9]+|[0-9]{1,3}(\.[0-9]{3})+" maxlength="15" value="{% if r.sell_input != None %}{{ r.sell_input }}{% else %}{{ r.sell|tien_tran }}{% endif %}" aria-label="Giá bán {{ r.gold_name }}"></td>
             <td class="right num pg-gia__spread" data-spread>{{ r.spread|tien_tran }}</td>
-            <td class="pg-gia__updated num">{{ r.effective_at|date:"H:i:s" }}<small>{{ r.effective_at|date:"d/m/Y" }}</small></td>
-            <td><button class="khbl-btn khbl-btn--outline pg-gia__save-row" type="submit" name="save_row" value="{{ r.id }}" formnovalidate aria-label="Lưu {{ r.gold_name }}">LƯU</button><small class="pg-gia__row-state" aria-live="polite">Đã lưu</small></td>
-          </tr>
-        {% empty %}<tr><td colspan="8" class="pg-gia__empty">Chưa có giá hiện hành.</td></tr>{% endfor %}
-        </tbody>
-      </table></div>
-      <div class="pg-gia__foot"><span id="gia-count" aria-live="polite">{{ prices|length }} loại vàng</span><span id="gia-edit-status" aria-live="polite">Xem bảng hiển thị các dòng đã ghim và lưu.</span></div>
+            <td class="pg-gia__updated num">{{ r.effective_at|date:"H:i" }}<small>{{ r.effective_at|date:"d/m" }}</small></td>
+            <td class="right"><button class="khbl-btn pg-gia__save-row" type="submit" disabled name="save_row" value="{{ r.id }}" formnovalidate aria-label="Lưu {{ r.gold_name }}">LƯU</button><small class="pg-gia__row-state" aria-live="polite">Đã lưu</small></td>
+          </tr>{% empty %}<tr><td colspan="8" class="pg-gia__empty">Chưa có giá hiện hành.</td></tr>{% endfor %}</tbody>
+        </table></div>
+        <div class="pg-gia__foot"><span id="gia-count">{{ prices|length }} loại vàng <i>·</i> G / D</span><span id="gia-edit-status" aria-live="polite">Chọn mã vàng để xem thống kê.</span></div>
+      </section>
+    </form>
+    <section class="price-reference price-reference--sticker" aria-labelledby="reference-heading">
+      <header class="price-reference__head"><h2 id="reference-heading">BẢNG GIÁ THAM KHẢO</h2><div><span id="reference-state" class="reference-state" role="status">ĐANG CHỜ GIÁ</span><button id="reference-refresh" type="button" aria-label="Kiểm tra giá tham khảo" title="Kiểm tra lại nguồn giá">↻</button></div></header>
+      <div class="price-reference__meta">
+        <div class="reference-fx-line"><span title="Eximbank · Bán chuyển khoản · VNĐ/USD">USD: <b id="reference-fx" class="num">—</b></span><span class="reference-session-close" title="OANDA · đóng cửa phiên trước · USD/oz">TG: <b id="reference-previous-close" class="num">—</b></span><span class="reference-close-converted"><i aria-hidden="true">⇌</i> <b id="reference-close-vnd" class="num" aria-label="Giá đóng cửa thế giới quy đổi VNĐ trên lượng">—</b><small>đ/L</small></span></div>
+        <div id="reference-hourly" class="reference-hourly-line is-waiting" aria-label="Giá thế giới và giá trong nước tại mốc chốt"><span class="reference-hourly-label">CHỐT <time id="reference-hourly-at">—</time></span><span class="reference-hourly-usd" hidden><small>TG:</small><b id="reference-hourly-usd" class="num reference-value">—</b><i id="reference-hourly-usd-direction" aria-hidden="true"></i></span><i class="reference-hourly-swap" aria-hidden="true" hidden>⇌</i><span class="reference-hourly-vnd" hidden><b id="reference-hourly-vnd" class="num reference-value">—</b><i id="reference-hourly-vnd-direction" aria-hidden="true"></i><small id="reference-hourly-unit">đ/L</small></span><span id="reference-hourly-wait">Chờ mốc giờ</span></div>
+        <div class="reference-session-grid" hidden aria-label="Phiên OANDA, USD trên troy ounce"><span>MỞ <b id="reference-open" class="num">—</b></span><span>THẤP <b id="reference-low" class="num">—</b></span><span>CAO <b id="reference-high" class="num">—</b></span></div>
+      </div>
+      <table class="price-reference__table"><caption class="sr">OANDA Bid/Ask, biến động phiên theo giá chart; vàng tham khảo đơn vị 1.000 đồng/lượng.</caption><thead><tr><th scope="col">Loại vàng<small>1.000đ/Lượng</small></th><th scope="col" class="right">MUA VÀO</th><th scope="col" class="right">BÁN RA</th></tr></thead><tbody><tr class="reference-usd"><th scope="row">USD<small>XAU / oz</small><small id="reference-session-label" class="reference-session-label" title="Biến động giá chart OANDA so với đóng cửa phiên trước">Δ phiên · TG</small></th><td class="right num"><b id="reference-usd-bid" class="reference-value">—</b><small id="reference-ch" class="reference-session-change" title="ch theo giá chart OANDA · USD/oz">—</small></td><td class="right num"><b id="reference-usd-ask" class="reference-value">—</b><small id="reference-chp" class="reference-session-change" title="chp theo giá chart OANDA · %">—</small></td></tr></tbody><tbody id="reference-rows"><tr><th scope="row">Vàng 9999</th><td class="right">—</td><td class="right">—</td></tr><tr><th scope="row">Vàng 999</th><td class="right">—</td><td class="right">—</td></tr></tbody></table>
+      <div class="reference-intraday" title="9999 tham khảo bán theo hệ số điều chỉnh xu hướng TG tự động của máy chủ. Trung bình cộng các mẫu nguồn hợp lệ; MIN/MAX giữ thời điểm đầu tiên đạt mức giá."><div class="reference-intraday__head"><strong>TRONG NGÀY <small>9999 · Bán</small></strong><button id="reference-day-history-open" class="price-history-open" type="button" aria-haspopup="dialog" aria-controls="reference-day-history-dialog">LỊCH SỬ</button></div><div class="reference-intraday__grid"><div><span>MIN</span><b id="reference-day-min" class="num reference-value">—</b><small id="reference-day-min-at">—</small></div><div><span>MAX</span><b id="reference-day-max" class="num reference-value">—</b><small id="reference-day-max-at">—</small></div><div><span>TRUNG BÌNH</span><b id="reference-day-average" class="num reference-value">—</b><small id="reference-day-count">0 mẫu</small></div></div><small id="reference-day-coverage" hidden>Đang ghi nhận dữ liệu trong ngày · x1.000đ/Lượng</small></div>
+      <div id="reference-formula" class="price-reference__conversion">
+        <div class="reference-trend" aria-labelledby="reference-trend-label">
+          <div class="reference-coefficient"><label for="reference-auto"><input id="reference-auto" type="checkbox" checked title="hₜ = 0,02 × (1 − chp), quy ước +0,32% dùng chp = 0,32 → hₜ = 0,0136; chp dương giảm hệ số, chp âm tăng hệ số; bỏ chọn để trở về 0,02"><span id="reference-trend-label">Hệ số xu hướng</span></label><input id="reference-coefficient" type="number" min="-1" max="1" step="0.000001" value="0.02" inputmode="decimal" readonly aria-label="Hệ số điều chỉnh theo xu hướng TG" aria-describedby="reference-coefficient-note"></div>
+          <div class="reference-trend__purpose" hidden><span>Áp dụng tính giá tham khảo</span><b id="reference-trend-rate" class="num">+2,00%</b></div>
+          <span id="reference-coefficient-note" role="status" hidden>Tự động theo chp OANDA · hₜ = 0,02 × (1 − chp), quy ước +0,32% dùng chp = 0,32 → hₜ = 0,0136.</span>
+        </div>
+        <div class="reference-actual" hidden aria-labelledby="reference-actual-label" title="Hệ số thực = giá bán KH2 9999 ÷ giá TG quy đổi thuần − 1">
+          <div class="reference-actual__head"><strong id="reference-actual-label">Hệ số thực <small>KH2 / TG</small></strong><button id="reference-actual-history-open" class="price-history-open" type="button" aria-haspopup="dialog" aria-controls="reference-day-history-dialog">LỊCH SỬ</button></div>
+          <div class="reference-actual__value"><output id="reference-actual-coefficient" class="num reference-value" aria-label="Hệ số chênh lệch giá bán Kim Hạnh 2 so với giá thế giới">—</output><b id="reference-actual-rate" class="num reference-value">—</b></div>
+          <div class="reference-actual__prices"><span>Kim Hạnh 2 <b id="reference-actual-local" class="num">—</b></span><span>TG quy đổi <b id="reference-actual-world" class="num">—</b></span><small hidden>1.000đ/lượng · Giá bán</small></div>
+          
+          <small id="reference-actual-at" hidden>KH2 chưa có thời điểm niêm yết</small>
+          <small id="reference-actual-note" role="status" hidden>Đang đọc giá bán 9999 Kim Hạnh 2.</small>
+        </div>
+        <div class="reference-difference reference-difference--inline" aria-label="Chênh lệch giá bán, đơn vị 1.000 đồng/lượng"><strong title="CHÊNH LỆCH · 1.000đ/Lượng · Giá bán">CL</strong><div class="reference-delta" title="Tham khảo − Giá TG · 1.000đ/Lượng"><span>TK−TG</span><b id="reference-delta-world" class="num reference-value">—</b><small id="reference-delta-world-rate" hidden>—</small></div><div class="reference-delta" title="Kim Hạnh 2 − Tham khảo · 1.000đ/Lượng"><span>KH2−TK</span><b id="reference-delta-local" class="num reference-value">—</b><small id="reference-delta-local-rate" hidden>—</small></div></div>
+      </div>
+      <footer class="price-reference__foot"><span id="reference-note" role="status" hidden></span><div><a href="https://www.tradingview.com/symbols/XAUUSD/?exchange=OANDA" target="_blank" rel="noopener noreferrer">OANDA:XAUUSD ↗</a><span id="reference-quote-time">—</span><span id="reference-fx-time" hidden>—</span></div></footer>
     </section>
-  </form>
-  <details class="khbl-card pg-gia__history">
-    <summary>Lịch sử giá <span>12 bản ghi trước gần nhất</span></summary>
-    <div class="pg-gia__scroll"><table class="khbl-tbl">
-      <thead><tr><th scope="col">Thời điểm áp dụng</th><th scope="col">Loại vàng</th><th scope="col" class="right">Giá mua (₫)</th><th scope="col" class="right">Giá bán (₫)</th></tr></thead>
-      <tbody>{% for r in price_history %}<tr><td class="num">{{ r.effective_at|date:"d/m/Y · H:i:s" }}</td><td>{{ r.gold_name }} <span class="dim">· {{ r.gold_type }} · {% if r.unit %}/{{ r.unit }}{% else %}chưa rõ đơn vị{% endif %}</span></td><td class="right num pg-gia__buy">{{ r.buy|tien_tran }}</td><td class="right num">{{ r.sell|tien_tran }}</td></tr>{% empty %}<tr><td colspan="4" class="pg-gia__empty">Chưa có lịch sử giá.</td></tr>{% endfor %}</tbody>
-    </table></div>
-  </details>
+  </div>
+  <footer class="price-bottom">
+    <section class="khbl-card price-market" aria-label="Theo dõi thị trường">
+      <nav class="market-tabs" role="tablist" aria-label="Nguồn thị trường">
+        <button id="market-tab-gold" type="button" role="tab" aria-selected="true" aria-controls="market-panel-gold" data-market-tab="gold">Đối chiếu vàng</button>
+        <button id="market-tab-fx" type="button" role="tab" aria-selected="false" aria-controls="market-panel-fx" tabindex="-1" data-market-tab="fx">Ngoại tệ <span>Vietcombank · Eximbank</span></button>
+        <button id="market-tab-motion" type="button" role="tab" aria-selected="false" aria-controls="market-panel-motion" tabindex="-1" data-market-tab="motion">Giá vàng biến động <span>LIVE</span></button>
+      </nav>
+      <div id="market-panel-gold" class="market-tab-panel" role="tabpanel" aria-labelledby="market-tab-gold">
+      <header class="price-panel-head"><div><span class="price-eyebrow">NGUỒN NIÊM YẾT CHÍNH THỨC</span><h2 id="market-heading">Đối chiếu thị trường <span class="price-tag">đ / chỉ</span></h2></div><div><span id="market-check-time">Lấy giá mỗi 2 phút</span><button type="button" id="market-refresh" title="Kiểm tra lại nguồn thị trường" aria-label="Kiểm tra lại giá thị trường">↻</button></div></header>
+      <div class="price-market__scroll"><table class="price-market-table market-matrix">
+        <caption class="sr">Đồng/chỉ. Chênh lệch riêng theo từng nguồn bằng giá bán Kim Hạnh 2 trừ giá bán nguồn.</caption>
+        <colgroup><col class="market-matrix__type"><col span="2" class="market-matrix__price"><col span="3" class="market-matrix__price"><col span="3" class="market-matrix__price"></colgroup>
+        <thead>
+          <tr class="market-matrix__brands"><th scope="col" rowspan="3">LOẠI VÀNG</th><th scope="colgroup" colspan="2" class="market-source--local">KIM HẠNH 2</th><th scope="colgroup" colspan="3" class="market-source--mihong">MI HỒNG</th><th scope="colgroup" colspan="3" class="market-source--sjc">VÀNG SJC</th></tr>
+          <tr class="market-matrix__times"><th colspan="2" class="market-source--local"><span id="market-local-time">Đang đọc…</span><small id="market-local-state">Giá đã lưu</small></th><th colspan="3" class="market-source--mihong"><span id="market-mihong-time">Đang kiểm tra…</span><small id="market-mihong-state">TP.HCM</small></th><th colspan="3" class="market-source--sjc"><span id="market-sjc-time">Đang kiểm tra…</span><small id="market-sjc-state">Hồ Chí Minh</small></th></tr>
+          <tr class="market-matrix__rates"><th scope="col" class="market-source--local">Mua vào</th><th scope="col" class="market-source--local">Bán ra</th><th scope="col" class="market-source--mihong">Mua vào</th><th scope="col" class="market-source--mihong">Bán ra</th><th scope="col" class="market-source--mihong market-cell--gap">KH2 − Mi Hồng</th><th scope="col" class="market-source--sjc">Mua vào</th><th scope="col" class="market-source--sjc">Bán ra</th><th scope="col" class="market-source--sjc market-cell--gap">KH2 − SJC</th></tr>
+        </thead>
+        <tbody id="market-rows"><tr><td colspan="9" class="pg-gia__empty"><span class="price-loader"></span> Đang đọc giá công khai…</td></tr></tbody>
+      </table></div>
+      <footer class="price-market__foot"><span id="market-assessment">Đối chiếu đúng sản phẩm và đơn vị; “—” là nguồn không niêm yết.</span><nav aria-label="Nguồn giá"><a href="https://www.mihong.vn/vi/gia-vang-trong-nuoc" target="_blank" rel="noopener noreferrer">Mi Hồng ↗</a><a href="https://sjc.com.vn/gia-vang-online" target="_blank" rel="noopener noreferrer">SJC ↗</a></nav></footer>
+      </div>
+      <div id="market-panel-fx" class="market-tab-panel" role="tabpanel" aria-labelledby="market-tab-fx" hidden><div class="fx-comparison-grid"><section id="fx-bank-vcb" class="fx-bank fx-bank--vcb" aria-label="Ngoại tệ Vietcombank">
+        <header class="price-panel-head"><div><span class="price-eyebrow">NGOẠI TỆ NGÂN HÀNG · VND / 1 ĐƠN VỊ</span><h2>Tỷ giá Vietcombank</h2></div><div><span id="fx-published">Chưa lấy dữ liệu</span><button type="button" id="fx-refresh" aria-label="Kiểm tra tỷ giá Vietcombank" title="Kiểm tra phiên đã lưu; lấy nguồn tối đa mỗi 5 phút">↻</button></div></header>
+        <p id="fx-status" class="fx-status" role="status">Tự động kiểm tra mỗi 5 phút khi mở tab.</p>
+        <div class="price-market__scroll"><table class="fx-table"><caption class="sr">Tỷ giá VND cho một đơn vị ngoại tệ; dấu gạch là nguồn không niêm yết.</caption><thead><tr><th scope="col">Ngoại tệ</th><th scope="col" class="right">Mua tiền mặt</th><th scope="col" class="right">Mua chuyển khoản</th><th scope="col" class="right">Bán</th></tr></thead><tbody id="fx-rows"><tr><td colspan="4" class="pg-gia__empty">Chưa lấy tỷ giá.</td></tr></tbody></table></div>
+        <footer class="price-market__foot"><span id="fx-check-time">Giữ nguyên số lẻ từ nguồn · chỉ dùng tham khảo.</span><a href="https://www.vietcombank.com.vn/vi-VN/KHCN/Cong-cu-Tien-ich/Ty-gia" target="_blank" rel="noopener noreferrer">Vietcombank ↗</a></footer>
+      </section>
+      <section id="fx-bank-exim" class="fx-bank fx-bank--exim" aria-label="Ngoại tệ Eximbank">
+        <header class="price-panel-head"><div><span class="price-eyebrow">NGOẠI TỆ NGÂN HÀNG · VND / 1 ĐƠN VỊ</span><h2>Tỷ giá Eximbank</h2></div><div><span id="exim-published">Chưa lấy dữ liệu</span><button type="button" id="exim-refresh" aria-label="Kiểm tra tỷ giá Eximbank">↻</button></div></header>
+        <p id="exim-status" class="fx-status" role="status">Tự động kiểm tra mỗi 2 phút khi mở tab.</p>
+        <div class="price-market__scroll"><table class="fx-table exim-table"><caption class="sr">Ngoại tệ Eximbank Hội sở, các mệnh giá USD giữ riêng; dấu gạch là không niêm yết.</caption><thead><tr><th scope="col">Ngoại tệ</th><th scope="col" class="right">Mua tiền mặt</th><th scope="col" class="right">Mua CK</th><th scope="col" class="right">Bán tiền mặt</th><th scope="col" class="right">Bán CK</th></tr></thead><tbody id="exim-rows"><tr><td colspan="5" class="pg-gia__empty">Chưa lấy tỷ giá.</td></tr></tbody></table></div>
+        <footer class="price-market__foot"><span id="exim-check-time">Hội sở · giữ số lẻ từ nguồn · chỉ tham khảo.</span><a href="https://eximbank.com.vn/bang-ty-gia" target="_blank" rel="noopener noreferrer">Eximbank ↗</a></footer>
+      </section></div></div>
+      <div id="market-panel-motion" class="market-tab-panel motion-panel" role="tabpanel" aria-labelledby="market-tab-motion" hidden>
+        <header class="motion-board-head"><h2>GIÁ VÀNG BIẾN ĐỘNG</h2><div><span id="motion-state" class="price-tag" role="status">ĐANG CHỜ GIÁ</span><button id="motion-refresh" type="button" aria-label="Kiểm tra giá vàng thế giới">↻</button></div></header>
+        <div class="motion-board-meta"><span id="motion-fx">1 USD = — VNĐ · Eximbank – Bán CK</span><span>Quy đổi thuần · <b>1.000đ/lượng</b></span></div>
+        <div class="motion-board-body">
+          <section class="motion-board-chart" aria-label="Biểu đồ TradingView vàng thế giới">
+            <div class="motion-board-chart__label"><span>TRADINGVIEW · OANDA:XAUUSD</span><button id="motion-chart-expand" type="button" aria-haspopup="dialog" title="Mở biểu đồ lớn, đổi khung thời gian và thêm chỉ báo">Mở rộng ⤢</button></div>
+            <div id="motion-chart-slot" class="motion-tv-slot"><div id="motion-tradingview" class="motion-tv tradingview-widget-container"><div class="tradingview-widget-container__widget"></div><div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noopener noreferrer">XAU/USD trên TradingView</a></div></div></div>
+            <div class="motion-board-chart__axis"><span id="motion-chart-status" role="status">TradingView · XAU/USD · 1 ngày</span></div>
+          </section>
+          <div class="motion-board-table-wrap"><h3 class="motion-table-title">VÀNG THẾ GIỚI QUY ĐỔI <span>KHÔNG CỘNG HỆ SỐ</span></h3><table class="motion-board-table"><caption class="sr">Bid/Ask × USD bán Eximbank ×37,5 ÷31,1034768 ×hàm lượng. 1.000đ/lượng, không cộng hệ số.</caption><thead><tr><th scope="col">Loại vàng</th><th scope="col" class="right">MUA VÀO</th><th scope="col" class="right">BÁN RA</th></tr></thead><tbody><tr class="motion-usd"><th scope="row">XAU/USD<small>USD / troy oz</small></th><td id="motion-usd-bid" class="right num">—</td><td id="motion-usd-ask" class="right num">—</td></tr><tr><th scope="row">Vàng 9999<small>99,99% · 1.000đ/lượng</small></th><td id="motion-gold-9999-buy" class="right num reference-value">—</td><td id="motion-gold-9999-sell" class="right num reference-value">—</td></tr><tr><th scope="row">Vàng 999<small>99,9% · 1.000đ/lượng</small></th><td id="motion-gold-999-buy" class="right num reference-value">—</td><td id="motion-gold-999-sell" class="right num reference-value">—</td></tr></tbody></table><div class="motion-board-spread"><span id="motion-usd-spread">USD CL: —</span><span id="motion-quote-time">XAU —</span></div><p class="motion-formula"><b>37,5 g/lượng</b> · 31,1034768 g/oz<br>Bid/Ask × USD bán Eximbank × 37,5 ÷ 31,1034768 × hàm lượng</p></div>
+        </div>
+        <footer class="motion-board-foot"><span id="motion-note" role="status">OANDA:XAUUSD · đang kết nối.</span><span id="motion-fx-time">Eximbank —</span><a href="https://www.tradingview.com/symbols/XAUUSD/?exchange=OANDA" target="_blank" rel="noopener noreferrer">Nguồn ↗</a><a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noopener noreferrer">TradingView ↗</a></footer>
+      </div>
+    </section>
+  </footer>
 </div>
+{{ price_dashboard|json_script:"price-dashboard-data" }}
+<dialog id="reference-day-history-dialog" class="price-history-dialog intraday-history-dialog" aria-labelledby="reference-day-history-title" data-url="{% url 'pos:gia_intraday_history_data' %}">
+  <header><div><span class="price-eyebrow">9999 · GIÁ THAM KHẢO / HỆ SỐ THỰC</span><h2 id="reference-day-history-title">Biến động theo ngày</h2></div><button id="reference-day-history-close" class="khbl-btn" type="button" aria-label="Đóng lịch sử biến động">Đóng ×</button></header>
+  <nav class="intraday-history-tabs" role="tablist" aria-label="Chỉ tiêu thống kê theo ngày"><button id="reference-day-history-tab-reference" type="button" role="tab" aria-selected="true" aria-controls="reference-day-history-results" data-intraday-metric="reference">Giá tham khảo</button><button id="reference-day-history-tab-actual" type="button" role="tab" aria-selected="false" aria-controls="reference-day-history-results" tabindex="-1" data-intraday-metric="actual">Hệ số thực</button></nav>
+  <form id="reference-day-history-filter" class="intraday-history-filter">
+    <label>Từ ngày<input id="reference-day-history-start" type="date" name="d1" required></label>
+    <label>Đến ngày<input id="reference-day-history-end" type="date" name="d2" required></label>
+    <button class="khbl-btn khbl-btn--gold" type="submit">Lọc</button>
+    <button id="reference-day-history-today" class="khbl-btn" type="button">Hôm nay</button>
+  </form>
+  <p id="reference-day-history-status" role="status" aria-live="polite">30 ngày gần nhất · Đơn vị: 1.000đ/lượng · Giờ Việt Nam</p>
+  <p class="intraday-history-swipe">Vuốt ngang bảng để xem đầy đủ các cột →</p>
+  <div class="price-history-dialog__scroll" id="reference-day-history-results" role="tabpanel" aria-labelledby="reference-day-history-tab-reference" aria-busy="false"><table class="price-history-table intraday-history-table">
+    <caption id="reference-day-history-caption" class="sr">MIN, MAX và trung bình giá bán tham khảo 9999 từng ngày, đơn vị 1.000 đồng một lượng; thời gian tại Việt Nam.</caption>
+    <thead><tr><th scope="col">Ngày</th><th scope="col" class="right">MIN <small>Thời điểm · USD/oz</small></th><th scope="col" class="right">MAX <small>Thời điểm · USD/oz</small></th><th scope="col" class="right">Trung bình</th><th scope="col" class="right">Số mẫu</th><th scope="col">Khoảng ghi nhận</th></tr></thead>
+    <tbody id="reference-day-history-rows"></tbody>
+  </table></div>
+  <details class="intraday-history-help"><summary>Cách ghi nhận dữ liệu</summary><p>Bộ thu nền chạy cả khi đóng trang, với chu kỳ mục tiêu 1 giây. Chỉ ghi đầu vào hợp lệ, XAU không quá 30 giây và tỷ giá còn dùng được; dữ liệu thiếu không được tự bù. Trung bình = tổng các mẫu ÷ số mẫu; MIN/MAX giữ lần đầu đạt giá trị cực trị.</p><p>Giá tham khảo dùng hệ số xu hướng TG tự động của máy chủ, đơn vị 1.000đ/lượng; giờ MIN/MAX là giờ quote nguồn. Hệ số thực = giá bán 9999 KH2 ÷ giá TG quy đổi thuần − 1; giờ MIN/MAX là giờ bộ thu nhận mẫu. Mỗi mốc lưu kèm giá Ask USD/oz tương ứng, tỷ giá và đầu vào gốc.</p><p>Hệ số thực nhận mẫu khi quote mới hoặc giá KH2/tỷ giá thay đổi trong lúc quote còn hợp lệ; không cộng lặp khi chỉ tải lại trang. Nguồn giá được ghi kèm từng ngày; ngày chuyển nguồn giữ đầy đủ các nguồn đã ghi. Giờ mẫu OANDA là giờ nhận Bid/Ask; giờ chart nguồn được lưu riêng trong dữ liệu gốc. Ngày đang diễn ra tiếp tục cập nhật; bấm Lọc hoặc mở lại để xem mới. Khoảng ghi nhận là mẫu đầu → mẫu cuối, có thể có gián đoạn ở giữa.</p></details>
+  <footer><button id="reference-day-history-prev" class="khbl-btn" type="button" disabled>← Trước</button><span id="reference-day-history-page">Trang 1</span><button id="reference-day-history-next" class="khbl-btn" type="button" disabled>Sau →</button></footer>
+</dialog>
+<dialog id="price-history-dialog" class="price-history-dialog" aria-labelledby="price-history-title">
+  <header><div><span class="price-eyebrow">KIM HẠNH II · NHẬT KÝ GIÁ</span><h2 id="price-history-title">Lịch sử thay đổi giá</h2></div><button id="price-history-close" class="khbl-btn" type="button" aria-label="Đóng lịch sử">Đóng ×</button></header>
+  <p id="price-history-status" role="status">Giá hiện hành ở đầu · so với phiên trước.</p>
+  <div class="price-history-dialog__scroll"><table class="price-history-table"><thead><tr><th>Thời điểm</th><th>Loại vàng</th><th class="right">Mua vào</th><th class="right">Bán ra</th><th>Đơn vị</th><th>Trạng thái</th></tr></thead><tbody id="price-history-rows"></tbody></table></div>
+  <footer><button id="price-history-prev" class="khbl-btn" type="button" disabled>← Trước</button><span id="price-history-page">Trang 1</span><button id="price-history-next" class="khbl-btn" type="button" disabled>Sau →</button></footer>
+</dialog>
+<dialog id="motion-chart-dialog" class="motion-chart-dialog" aria-labelledby="motion-chart-title">
+  <header><div><h2 id="motion-chart-title">VÀNG THẾ GIỚI · XAU/USD</h2><p>TradingView · nguồn OANDA · biểu đồ realtime</p></div><button id="motion-chart-close" type="button" class="khbl-btn" aria-label="Đóng biểu đồ">Đóng ×</button></header>
+  <div id="motion-chart-large" class="motion-chart-large"></div>
+  <footer>Biểu đồ TradingView và Bid/Ask trong bảng có thể khác nhẹ do thời điểm, cơ sở giá hoặc spread profile.</footer>
+</dialog>
 <dialog id="gia-preview" class="pg-gia-preview" aria-labelledby="gia-preview-title" data-save-url="{% url 'pos:gia_luu_png' %}">
-  <header><div><h2 id="gia-preview-title">BẢNG GIÁ VÀNG</h2><p>Các dòng đã ghim và lưu · Ảnh PNG giữ nguyên bố cục bảng.</p></div><div class="pg-gia__actions"><button class="khbl-btn khbl-btn--gold" type="button" id="gia-save-png" disabled>LƯU PNG</button><button class="khbl-btn" type="button" id="gia-preview-close" aria-label="Đóng bảng giá">Đóng ×</button></div></header>
-  <p id="gia-preview-status" role="status">Đang tải bảng giá…</p>
-  <a id="gia-png-download" class="pg-gia-preview__download" hidden>Tải lại ảnh PNG</a>
+  <header><div><h2 id="gia-preview-title">BẢNG GIÁ VÀNG</h2><p>Các dòng đã ghim và lưu · PNG giữ nguyên bố cục niêm yết.</p></div><div class="pg-gia__actions"><button class="khbl-btn khbl-btn--gold" type="button" id="gia-save-png" disabled>LƯU PNG</button><button class="khbl-btn" type="button" id="gia-preview-close" aria-label="Đóng bảng giá">Đóng ×</button></div></header>
+  <p id="gia-preview-status" role="status">Đang tải bảng giá…</p><a id="gia-png-download" class="pg-gia-preview__download" hidden>Tải lại ảnh PNG</a>
   <div class="pg-gia-preview__viewport"><div class="pg-gia-preview__stage"><iframe id="gia-preview-frame" title="Bảng giá vàng Kim Hạnh II" width="1280" height="520"></iframe></div></div>
 </dialog>
 {% endblock %}
-{% block extra_js %}<script defer src="{% static 'js/bang_gia.js' %}?v=20260912.local-prices"></script>{% endblock %}
+{% block extra_js %}<script defer src="{% static 'js/bang_gia.js' %}?v=20261019.reference-recovery1"></script><script defer src="{% static 'js/price_desk.js' %}?v=20261019.reference-recovery1"></script><script defer src="{% static 'js/price_history.js' %}?v=20261019.reference-recovery1"></script><script defer src="{% static 'js/price_intraday_history.js' %}?v=20261019.reference-recovery1"></script><script defer src="{% static 'js/price_reference.js' %}?v=20261019.reference-recovery1"></script><script defer src="{% static 'js/price_world.js' %}?v=20261019.reference-recovery1"></script>{% endblock %}

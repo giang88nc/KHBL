@@ -17,8 +17,8 @@ class DepositEvent(models.Model):
 
     @property
     def action_name(self):
-        return {'edit_info':'Cập nhật thông tin / tiến độ','create':'Lập phiếu đặt hàng','contact':'Liên hệ / nhắc hẹn','progress':'Tiến độ giao hàng','hold':'Giữ hàng','release':'Giải phóng hàng',
-            'quote':'Thỏa thuận giá','cancel':'Hủy đặt hàng','money_receive':'Thu cọc','money_refund':'Hoàn cọc',
+        return {'stock_check':'Kiểm hàng theo phiếu','stock_uncheck':'Bỏ kiểm món','stock_clear':'Xóa dấu kiểm hàng','update_requested':'Yêu cầu UPDATE','update_synced':'Đồng bộ UPDATE hoàn tất','edit_info':'Cập nhật thông tin / tiến độ','create':'Lập phiếu đặt hàng','contact':'Liên hệ / nhắc hẹn','progress':'Tiến độ giao hàng','hold':'Giữ hàng','release':'Giải phóng hàng',
+            'sample_return':'Trả mẫu về kho','quote':'Thỏa thuận giá','cancel':'Hủy đặt hàng','money_receive':'Thu cọc','money_refund':'Hoàn cọc',
             'money_apply':'Cấn cọc hóa đơn','message_edit':'Sửa thông báo','message_delete':'Xóa khỏi lịch gửi',
             'message_schedule':'Lên lịch thông báo','message_result':'Kết quả gửi thông báo',
             'reminder_add':'Thêm phiếu nhắc','reminder_remove':'Bỏ gợi ý trong ngày',
@@ -100,3 +100,28 @@ class DepositMessage(models.Model):
     claimed_at = models.DateTimeField(null=True)
 
 from .models import DepositOrderState  # noqa: E402,F401
+
+
+class DepositUpdateSync(models.Model):
+    """Intent bền cho UPDATE; ảnh giữ đến khi metadata đã phục hồi thành công."""
+    target=models.CharField(max_length=10)
+    trn_id=models.CharField(max_length=20,db_index=True)
+    token=models.CharField(max_length=64,unique=True)
+    active_key=models.CharField(max_length=64,null=True,unique=True)
+    kind=models.CharField(max_length=16,default='metadata')
+    status=models.CharField(max_length=16,default='pending',db_index=True)
+    payload=models.JSONField(default=dict)
+    photos=models.JSONField(default=dict)
+    message=models.TextField(blank=True)
+    created_at=models.DateTimeField(auto_now_add=True)
+    updated_at=models.DateTimeField(auto_now=True)
+
+
+class DepositStockCheck(models.Model):
+    """Dấu kiểm món theo phiếu; không thay đổi tồn kho hay tiền cọc PMV."""
+    target=models.CharField(max_length=10)
+    trn_id=models.CharField(max_length=20)
+    checks=models.JSONField(default=dict)
+    updated_at=models.DateTimeField(auto_now=True)
+    class Meta:
+        constraints=[models.UniqueConstraint(fields=['target','trn_id'],name='deposit_stock_check_receipt')]

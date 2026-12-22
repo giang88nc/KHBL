@@ -53,6 +53,7 @@ class DepositProductMatchingTests(SimpleTestCase):
 
     def test_forged_select_is_rejected_before_changing_cart(self):
         request=RequestFactory().post('/banle/ban-hang/coc/',{'id':'P1','mo':'1'})
+        request.session=SimpleNamespace(session_key='test-only')
         g={'cust':{'id':'C1'},'ban':[],'coc_ids':[]}
         c=MagicMock();c.query.return_value=[{'TrnID':'P1','Notes':'SP:A1 |','ProductDesc':'Nhẫn'}]
         with patch.object(V,'_dang_khoa',return_value=False),patch.object(V.cart,'get',return_value=g),patch.object(V.cart,'save') as save,patch.object(V,'_coc_ctx',return_value={'coc_ds':[self.phieu(self.item())]}),patch.object(V.S,'client',return_value=c),patch.object(V,'_loi',side_effect=lambda req,msg,extra=None:HttpResponse(msg)):

@@ -7,10 +7,14 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
   Hai popup này dùng khuôn bảng riêng _check_gold_vang_bang.html, không đi chung nhánh bảng bên dưới.
 · Nút MÃ HĐ (phiếu bán): KHÔNG đóng popup bằng onclick — onclick chạy trước htmx, gỡ nút khỏi trang nên htmx bỏ
   request (lỗi tới 22/12/2026). Phản hồi của hoa_don_view tự đóng popup bằng OOB #cg-modal.
+· 23/12/2026 (GĐ chốt): coc = PHIẾU ĐẶT CỌC (TRN_DATCOC). Mọi danh sách phiếu hiện HẾT, kể cả NHÁP / ĐÃ HỦY
+  (r.tt: '' hợp lệ · 'nhap' · 'nhap_xoa' nháp đã bị xóa · 'huy') — dòng mang lớp cg-dong--… để nhìn là phân biệt;
+  HĐ bán / phiếu thâu bị xóa khỏi KK lấy lại từ money_flow. Tổng tiền chỉ tính phiếu hợp lệ.
+  Chia trang 500 dòng (trang / so_trang do view tính), nút trang gửi lại kèm ngày đang xem.
 {% endcomment %}
 <div class="cg-lop" onclick="if(event.target===this)this.remove()">
   <div class="cg-hop">
-    <h3>{% if kieu == 'ck' %}CHUYỂN KHOẢN{% elif kieu == 'thau' %}PHIẾU THÂU{% elif kieu == 'cam' %}CẦM ĐỒ
+    <h3>{% if kieu == 'ck' %}CHUYỂN KHOẢN{% elif kieu == 'thau' %}PHIẾU THÂU{% elif kieu == 'cam' %}CẦM ĐỒ{% elif kieu == 'coc' %}PHIẾU CỌC
       {% elif kieu == 'vang_ban' %}VÀNG BÁN THEO LOẠI{% elif kieu == 'vang_thau' %}VÀNG THÂU &amp; ĐỔI THEO LOẠI
       {% else %}PHIẾU BÁN{% endif %}
       <small>ngày {{ ngay|date:"d/m/Y" }}</small>
@@ -41,7 +45,8 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
     {% else %}
     <div class="cg-chip">
       <span>{{ tong.so }} dòng</span>
-      {% if tong.tat_ca %}<span class="cg-chip--ra" title="Tổng tiền ở các ô bên cạnh vẫn tính trên TẤT CẢ phiếu">Đang hiện {{ rows|length }}/{{ tong.tat_ca }} dòng mới nhất</span>{% endif %}
+      {% if tong.nhap %}<span class="cg-chip--nhap" title="Phiếu lưu tạm / nháp đã bỏ — không cộng vào tổng">{{ tong.nhap }} nháp</span>{% endif %}
+      {% if tong.huy %}<span class="cg-chip--huy" title="Phiếu đã hủy — không cộng vào tổng">{{ tong.huy }} đã hủy</span>{% endif %}
       {% if kieu == 'ck' %}<span class="cg-chip--vao">Vào {{ tong.vao|tien_tran }} ₫</span>
         <span class="cg-chip--ra">Ra {{ tong.ra|tien_tran }} ₫</span><span>Ròng {{ tong.rong|tien_tran }} ₫</span>
       {% elif kieu == 'cam' %}<span class="cg-chip--ra">Chi ra {{ tong.chi|tien_tran }} ₫</span>
@@ -50,8 +55,14 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
         <span>Lãi {{ tong.lai|tien_tran }} ₫</span>
         {% if tong.cho_ck %}<span class="cg-chip--ra">{{ tong.cho_ck }} phiên chờ đối soát CK</span>{% endif %}
       {% elif kieu == 'thau' %}<span>Tổng {{ tong.tong|tien_tran }} ₫</span><span>CK {{ tong.ck|tien_tran }} ₫</span>
+      {% elif kieu == 'coc' %}<span class="cg-chip--vao">Tổng cọc {{ tong.tong|tien_tran }} ₫</span><span>TM {{ tong.tien_mat|tien_tran }} ₫</span><span>CK {{ tong.ck|tien_tran }} ₫</span>
       {% else %}<span>Tổng {{ tong.tong|tien_tran }} ₫</span><span>TM {{ tong.tien_mat|tien_tran }} ₫</span><span>CK {{ tong.ck|tien_tran }} ₫</span>{% endif %}
     </div>
+    {% if so_trang > 1 %}<div class="cg-phan-trang">
+      <button type="button" {% if trang_truoc %}hx-get="{% url 'pos:check_gold_popup' kieu %}" hx-vals='{"trang": "{{ trang_truoc|stringformat:"d" }}"}' hx-include="#cg-ngay" hx-target="#cg-modal"{% else %}disabled{% endif %}>‹ Trước</button>
+      <span>Trang <b>{{ trang }}</b>/{{ so_trang }} · dòng {{ tu }}–{{ den }} / {{ tong.so }}</span>
+      <button type="button" {% if trang_sau %}hx-get="{% url 'pos:check_gold_popup' kieu %}" hx-vals='{"trang": "{{ trang_sau|stringformat:"d" }}"}' hx-include="#cg-ngay" hx-target="#cg-modal"{% else %}disabled{% endif %}>Sau ›</button>
+    </div>{% endif %}
     <div class="cg-cuon cg-cuon--cao"><table class="cg-bang">
       {% if kieu == 'ck' %}
         <thead><tr><th>GIỜ</th><th>CHIỀU</th><th>MÃ HĐ</th><th>TK</th><th class="cg-so">SỐ TIỀN</th><th>NỘI DUNG</th></tr></thead>
@@ -66,7 +77,7 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
         <thead><tr><th>GIỜ</th><th>MÃ PHIẾU</th><th>NGHIỆP VỤ</th><th>KHÁCH</th><th>NV</th>
           <th class="cg-so">TỔNG</th><th class="cg-so">TM</th><th class="cg-so">CK</th><th class="cg-so">LÃI</th>
           <th>ĐỐI SOÁT</th></tr></thead>
-        <tbody>{% for r in rows %}<tr{% if r.huy %} class="cg-huy"{% endif %}>
+        <tbody>{% for r in rows %}<tr{% if r.huy %} class="cg-huy cg-dong--huy"{% endif %}>
           <td class="cg-mo">{{ r.gio }}</td>
           <td class="mono"><b>{{ r.ma }}</b></td>
           <td><span class="cg-tt cg-tt--{% if r.ra_tien %}x{% else %}S{% endif %}">{{ r.nghiep_vu }}</span></td>
@@ -80,19 +91,26 @@ POPUP DANH SÁCH NHANH TRONG NGÀY (CHECK GOLD V4): ck = chuyển khoản (khj_b
           {% empty %}<tr><td colspan="10" class="cg-trong">Không có phiên cầm đồ nào trong ngày.</td></tr>{% endfor %}</tbody>
       {% elif kieu == 'thau' %}
         <thead><tr><th>MÃ PHIẾU</th><th>GIỜ</th><th>KHÁCH</th><th>NV</th><th class="cg-so">TỔNG TIỀN</th><th class="cg-so">CK</th><th>TT</th></tr></thead>
-        <tbody>{% for r in rows %}<tr><td class="mono">{{ r.BillCode|default:r.TrnID }}</td><td class="cg-mo">{{ r.TrnTime|slice:":5" }}</td>
+        <tbody>{% for r in rows %}<tr{% include 'pos/_check_gold_tt_lop.html' %}><td class="mono">{{ r.BillCode|default:r.TrnID }}</td><td class="cg-mo">{{ r.TrnTime|slice:":5" }}</td>
           <td>{{ r.CustName|default:"Khách lẻ" }}</td><td class="cg-mo">{{ r.EmpName|default:"—" }}</td>
           <td class="cg-so">{{ r.TotalAmount|tien_tran }}</td><td class="cg-so">{{ r.CardPay|tien_tran }}</td>
-          <td>{% if r.IsDel != '0' %}<span class="cg-tt cg-tt--O">Đã hủy</span>{% elif r.Status == 'C' %}<span class="cg-tt cg-tt--S">Đã chốt</span>{% else %}<span class="cg-tt cg-tt--I">Còn chờ</span>{% endif %}</td></tr>
+          <td>{% include 'pos/_check_gold_tt_nhan.html' %}</td></tr>
           {% empty %}<tr><td colspan="7" class="cg-trong">Không có phiếu thâu.</td></tr>{% endfor %}</tbody>
+      {% elif kieu == 'coc' %}
+        <thead><tr><th>MÃ PHIẾU</th><th>GIỜ</th><th>KHÁCH</th><th>NV</th><th class="cg-so">TIỀN CỌC</th><th class="cg-so">TM</th><th class="cg-so">CK</th><th>TT</th></tr></thead>
+        <tbody>{% for r in rows %}<tr{% include 'pos/_check_gold_tt_lop.html' %}><td class="mono"><b>{{ r.TrnID }}</b></td><td class="cg-mo">{{ r.TrnTime|slice:":5" }}</td>
+          <td>{{ r.CustName|default:"Khách lẻ" }}</td><td class="cg-mo">{{ r.EmpName|default:"—" }}</td>
+          <td class="cg-so"><b>{{ r.TienCoc|tien_tran }}</b></td><td class="cg-so">{{ r.CashPay|tien_tran }}</td><td class="cg-so">{{ r.CardPay|tien_tran }}</td>
+          <td><span class="cg-tt cg-tt--{% if r.tt == 'huy' %}x{% elif r.tt == 'nhap' %}N{% elif r.Status == 'C' %}S{% else %}I{% endif %}">{{ r.nhan }}</span></td></tr>
+          {% empty %}<tr><td colspan="8" class="cg-trong">Không có phiếu cọc.</td></tr>{% endfor %}</tbody>
       {% else %}
         <thead><tr><th>MÃ HĐ</th><th>GIỜ</th><th>KHÁCH</th><th>NV</th><th class="cg-so">TỔNG</th><th class="cg-so">TM</th><th class="cg-so">CK</th><th>TT</th></tr></thead>
-        <tbody>{% for r in rows %}<tr><td class="mono"><button type="button" class="cg-xem-hd" title="Mở chi tiết hóa đơn"
+        <tbody>{% for r in rows %}<tr{% include 'pos/_check_gold_tt_lop.html' %}><td class="mono">{% if r.xoa %}<span title="Đã xóa khỏi máy KK — không còn chi tiết để mở">{{ r.BillCode|default:r.TrnID }}</span>{% else %}<button type="button" class="cg-xem-hd" title="Mở chi tiết hóa đơn"
               hx-get="{% url 'pos:check_gold_hoa_don' r.BillCode %}?d={{ ngay|date:'Y-m-d' }}" hx-target="#cg-khoi" hx-swap="innerHTML"
-              hx-disabled-elt="this">{{ r.BillCode|default:r.TrnID }}</button></td>
+              hx-disabled-elt="this">{{ r.BillCode|default:r.TrnID }}</button>{% endif %}</td>
           <td class="cg-mo">{{ r.TrnTime|slice:":5" }}</td><td>{{ r.CustName|default:"Khách lẻ" }}</td><td class="cg-mo">{{ r.EmpName|default:"—" }}</td>
           <td class="cg-so">{{ r.PayAmount|tien_tran }}</td><td class="cg-so">{{ r.CashPay|tien_tran }}</td><td class="cg-so">{{ r.CardPay|tien_tran }}</td>
-          <td>{% if r.IsDel != '0' %}<span class="cg-tt cg-tt--O">Đã hủy</span>{% elif r.Status == 'C' %}<span class="cg-tt cg-tt--S">Đã chốt</span>{% else %}<span class="cg-tt cg-tt--I">Còn chờ</span>{% endif %}</td></tr>
+          <td>{% include 'pos/_check_gold_tt_nhan.html' %}</td></tr>
           {% empty %}<tr><td colspan="8" class="cg-trong">Không có hóa đơn bán.</td></tr>{% endfor %}</tbody>
       {% endif %}
     </table></div>{% endif %}

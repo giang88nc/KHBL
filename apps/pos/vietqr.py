@@ -82,9 +82,10 @@ def get_bank(bank_id):
         return dict(zip([d[0] for d in cur.description], r))
 
 
-def default_bank_id():
+def default_bank_id(banks=None):
     """id của TK mặc định (số 666141168) trong các TK đang bật; không có → TK bật đầu tiên."""
-    banks = active_banks()
+    if banks is None:
+        banks = active_banks()
     for b in banks:
         if (b.get("bank_number") or "").strip() == DEFAULT_BANK_NUMBER:
             return b["id"]
@@ -169,17 +170,43 @@ def parse(chuoi):
 
 
 def doc_anh(data):
-    """Giải mã QR trong ảnh (bytes JPEG/PNG) bằng OpenCV QRCodeDetector — thử cả ảnh gốc, phóng to, xám cân bằng.
-    Trả chuỗi hoặc ''. Không có OpenCV → ném RuntimeError."""
+    """Đọc RAW QR bằng ZXing rồi OpenCV; không sửa nội dung hoặc suy đoán mã.
+    Hỗ trợ định dạng ảnh PIL, EXIF, trong suốt, xoay và đảo màu.
+    Nhiều mã khác nhau phải chọn/cắt rõ một mã, không tự lấy mã bất kỳ."""
+    import io
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    try:
+        image = Image.open(io.BytesIO(bytes(data)))
+        if image.width * image.height > 24000000:
+            raise RuntimeError('Ảnh vượt quá 24 megapixel; chọn ảnh nhỏ hơn.')
+        image = ImageOps.exif_transpose(image)
+        if image.mode in ('RGBA', 'LA') or (image.mode == 'P' and 'transparency' in image.info):
+            rgba = image.convert('RGBA')
+            image = Image.new('RGB', rgba.size, 'white')
+            image.paste(rgba, mask=rgba.getchannel('A'))
+        else:
+            image = image.convert('RGB')
+    except (UnidentifiedImageError, OSError, ValueError):
+        return ''
+    try:
+        import zxingcpp
+    except ImportError:
+        zxingcpp = None
+    if zxingcpp is not None:
+        formats = zxingcpp.BarcodeFormat.QRCode | zxingcpp.BarcodeFormat.MicroQRCode | zxingcpp.BarcodeFormat.RMQRCode
+        codes = zxingcpp.read_barcodes(image, formats=formats,
+            try_rotate=True, try_downscale=True, try_invert=True, text_mode=zxingcpp.TextMode.Plain)
+        texts = list(dict.fromkeys(code.text for code in codes if code.valid and code.text))
+        if len(texts) > 1:
+            raise RuntimeError('Ảnh có nhiều mã QR khác nhau. Hãy cắt/chọn riêng mã cần đọc.')
+        if texts:
+            return texts[0]
     try:
         import cv2
         import numpy as np
     except ImportError as exc:                       # pragma: no cover
         raise RuntimeError("Chưa cài opencv-python-headless") from exc
-    arr = np.frombuffer(bytes(data), dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if img is None:
-        return ""
+    img = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
     det = cv2.QRCodeDetector()
     h, w = img.shape[:2]
     vien = max(8, int(0.12 * max(h, w)))                  # đệm TRẮNG quanh ảnh: mã in/lưu sát mép thiếu vùng trắng → OpenCV bỏ qua

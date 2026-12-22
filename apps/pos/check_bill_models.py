@@ -2,7 +2,7 @@
 
 Thay bảng `gold_check_bill` của BANLE_V5 (pmv_report @3306): KHBL giữ sổ riêng ở khj_bl.
 Mỗi hóa đơn KK chỉ được kiểm MỘT lần (unique trn_id). Số tiền là BẢN CHỤP lúc quét để đối chiếu,
-nguồn thật vẫn là TRN_RT_BUYSELL trên máy KK.
+nguồn thật vẫn là TRN_RT_BUYSELL / TRN_DATCOC trên máy KK; source_type lưu loại phiếu.
 """
 from django.db import models
 
@@ -12,6 +12,7 @@ class CheckBill(models.Model):
     KIEU = [(TM, 'Tiền mặt'), (CK, 'Chuyển khoản'), (TMCK, 'Tiền mặt + CK'), (DB, 'Đổi bù')]
 
     trn_id = models.CharField(max_length=20, unique=True)
+    source_type = models.CharField(max_length=10, default='RETAIL', choices=[('RETAIL','Hóa đơn'),('DEPOSIT','Cọc')])
     bill_code = models.CharField(max_length=30, db_index=True)
     ngay = models.DateField('Ngày làm việc (CreatedDate KK)', db_index=True)
     lap_luc = models.DateTimeField('Giờ lập HĐ trên KK', null=True, blank=True)

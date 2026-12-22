@@ -1,0 +1,14 @@
+{% load pos_extras %}
+<div class="mo-order-stats">
+  <div class="mo-order-kpis"><div><small>Số phiếu</small><b>{{ stats_total }}</b></div><div><small>Mã SP</small><b>{{ stats_products }}</b></div></div>
+  <section class="mo-box"><h3>Số phiếu theo tiến độ</h3><div class="mo-order-table-scroll"><table class="mo-order-table mo-progress-table">
+    <thead><tr><th>Tiến độ</th><th>Số phiếu</th></tr></thead>
+    <tbody>{% for row in progress_rows %}<tr><th><span class="mo-badge mo-progress-{{ row.code }}">{{ row.name }}</span></th><td><b>{{ row.total }}</b></td></tr>{% endfor %}</tbody>
+    <tfoot><tr><th>TỔNG</th><td>{{ stats_total }}</td></tr></tfoot>
+  </table></div></section>
+  <section class="mo-box"><h3>Mã SP theo GoldCode → Nhóm hàng</h3><small class="mo-muted">Phiếu Mới, Đang đặt, Đang làm, Sẵn sàng · Mỗi mã SP tính một lần.</small>{% if stats_stock_warning_count %}<div class="mo-stock-warning-banner" role="status"><b>⚠ {{ stats_stock_warning_count }} mã SP không ở trạng thái Trong kho (I).</b><span>Kiểm tra các mã được đánh dấu bên dưới.</span></div>{% endif %}<div class="mo-order-table-scroll"><table class="mo-order-table mo-products-table">
+    <thead><tr><th>GoldCode</th><th>Nhóm hàng</th><th>SL mã SP</th><th>SL phiếu</th></tr></thead>
+    <tbody>{% for row in product_groups %}<tr{% if row.warning_count %} class="mo-group-stock-warning"{% endif %}><th>{{ row.gold_code }}</th><td><b>{{ row.section_name }}</b>{% if row.warning_count %}<span class="mo-stock-warning-label">⚠ {{ row.warning_count }} mã cần kiểm tra</span>{% endif %}<details class="mo-stat-product-codes" {% if row.warning_count %}open{% endif %}><summary>Xem {{ row.product_count }} mã</summary>{% for product in row.products %}<div{% if product.stock_warning %} class="mo-product-stock-warning"{% endif %}><code>{{ product.code }}</code>{% if product.name %}<small>{{ product.name }}</small>{% endif %}{% if product.stock_warning %}<small class="mo-stock-status">⚠ {{ product.status }} · {{ product.status_name }}</small>{% endif %}</div>{% endfor %}</details></td><td>{{ row.product_count }}</td><td>{{ row.bill_count }}</td></tr>{% empty %}<tr><td colspan="4" class="mo-empty">Không có mã SP trong các phiếu đang xử lý.</td></tr>{% endfor %}</tbody>
+    <tfoot><tr><th colspan="2">TỔNG</th><td>{{ stats_products }}</td><td>{{ stats_product_bills }}</td></tr></tfoot>
+  </table></div><small class="mo-muted">SL phiếu tổng đếm duy nhất; một phiếu có thể thuộc nhiều nhóm hàng.</small></section>
+</div>

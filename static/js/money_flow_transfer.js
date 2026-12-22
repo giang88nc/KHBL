@@ -1,5 +1,7 @@
 (function () {
   const f = document.getElementById('mf-payment-form');
+  const duplicateRow=document.querySelector('#modal-root [data-duplicate-qr]');
+  if(duplicateRow)requestAnimationFrame(()=>{if(duplicateRow.isConnected)duplicateRow.scrollIntoView({block:'nearest',behavior:'smooth'});});
   const digits = ['không','một','hai','ba','bốn','năm','sáu','bảy','tám','chín'];
   function triplet(n, full) {
     const h = Math.floor(n/100), t = Math.floor(n/10)%10, u=n%10;
@@ -150,12 +152,16 @@
         moneyInputs.forEach(input=>displayMoney(input));validateMoney();amount();
         for(const item of data.history||[]){
           const row=panel.querySelector('[data-history-id="'+item.id+'"]');if(!row)continue;
-          row.hidden=!(item.status==='success'||(['ready','superseded'].includes(item.status)&&Number(item.amount)>0&&Number(item.amount)<=total));
+          row.hidden=!(row.dataset.duplicateQr || item.status==='success'||(['ready','superseded'].includes(item.status)&&Number(item.amount)>0&&Number(item.amount)<=total));
           if(item.status==='success'){
+            row.classList.remove('is-duplicate');delete row.dataset.duplicateQr;
             const button=row.querySelector('button');if(button){const icon=document.createElement('span');icon.textContent='✔️';icon.setAttribute('aria-label','Thành công');button.replaceWith(icon);}
           }
         }
-        const list=panel.querySelector('.transfer-qr-list');if(list)list.hidden=![...list.querySelectorAll('[data-history-id]')].some(row=>!row.hidden);
+        const list=panel.querySelector('.transfer-qr-list');if(list){
+          list.hidden=![...list.querySelectorAll('[data-history-id]')].some(row=>!row.hidden);
+          if(!list.querySelector('[data-duplicate-qr]'))list.classList.remove('transfer-qr-list--attention');
+        }
         message.hidden=!changed || data.status==='idle';message.textContent=changed?'Đã nhận '+Number(data.received).toLocaleString('vi-VN')+' đ · Còn '+total.toLocaleString('vi-VN')+' đ':'';
         if(changed)document.dispatchEvent(new CustomEvent('money-flow-reconciled'));
         if(submit)submit.disabled=total<=0;

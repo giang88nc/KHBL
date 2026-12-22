@@ -1,13 +1,28 @@
 {% extends 'base.html' %}{% load static %}
 {% block title %}ĐẶT-CỌC{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/dat_coc.css' %}?v=20260913.promise-filter1">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/dat_coc.css' %}?v=finished-r23">{% endblock %}
 {% block page_head %}{% endblock %}
 {% block content %}
 <section class="dc-page">
-  <header class="dc-hero"><div class="dc-heading"><img src="{% static 'img/ico/datcoc.png' %}" width="62" height="62" alt=""><div><span class="dc-eyebrow">PHIẾU ĐẶT HÀNG CỦA KHÁCH</span><h1>ĐẶT HÀNG <span>· TIỀN CỌC</span></h1><p>Hàng có sẵn trong kho hoặc đặt mới · Tiền cọc luôn gắn với phiếu.</p></div></div>
+  <header class="dc-hero"><div class="dc-heading"><img src="{% static 'img/ico/datcoc.png' %}" width="62" height="62" alt=""><div><span class="dc-eyebrow">PHIẾU ĐẶT HÀNG CỦA KHÁCH</span><h1>ĐẶT HÀNG <span>· TIỀN CỌC</span></h1><span class="dc-loading" role="status">Đang tải…</span></div></div>
   {% include 'pos/_dat_coc_kpi_badges.html' %}
-  <div class="dc-add-buttons"><button class="dc-btn" hx-get="{% url 'pos:dat_coc_sms' %}" hx-target="#modal-root" title="Chọn phiếu → xếp tin ZNS 'Thông báo hàng sẵn sàng' vào DS CHỜ">📱 GỬI SMS</button><button class="dc-btn" hx-get="{% url 'pos:dat_coc_report' %}" hx-target="#modal-root">Báo cáo</button>{% if can_edit %}<button class="dc-btn dc-btn--primary" hx-get="{% url 'pos:dat_coc_add' %}" hx-target="#modal-root">＋ Lập phiếu đặt hàng</button>{% endif %}</div></header>
-  <div id="dc-content" hx-get="{% url 'pos:dat_coc' %}" hx-trigger="depositRefresh from:body" hx-include="#dc-filter,#dc-message-filter" hx-target="this">{% if tab == 'notifications' %}{% include 'pos/_dat_coc_messages.html' %}{% else %}{% include 'pos/_dat_coc_list.html' %}{% endif %}</div>
+  <div class="dc-add-buttons"><button type="button" class="dc-btn" hx-get="{% url 'pos:dat_coc_stock_check' %}" hx-target="#modal-root">▣ Kiểm hàng</button><button class="dc-btn" hx-get="{% url 'pos:dat_coc_sms' %}" hx-target="#modal-root" title="Chọn phiếu → xếp tin ZNS 'Thông báo hàng sẵn sàng' vào DS CHỜ">📱 GỬI SMS</button><button class="dc-btn" hx-get="{% url 'pos:dat_coc_report' %}" hx-target="#modal-root">Báo cáo</button>{% if can_edit %}<button class="dc-btn dc-btn--primary" hx-get="{% url 'pos:dat_coc_add' %}" hx-target="#modal-root">＋ Lập phiếu đặt hàng</button>{% endif %}</div></header>
+  <div id="dc-content" hx-sync="this:replace" hx-get="{% url 'pos:dat_coc' %}" hx-trigger="depositRefresh from:body" hx-include="#dc-filter,#dc-message-filter" hx-disinherit="hx-include hx-sync">{% if tab == 'notifications' %}{% include 'pos/_dat_coc_messages.html' %}{% elif tab == 'samples' %}{% include 'pos/_dat_coc_samples.html' %}{% elif tab == 'stock' %}{% include 'pos/_dat_coc_stock.html' %}{% else %}{% include 'pos/_dat_coc_list.html' %}{% endif %}</div>
 </section>
+<dialog id="dc-receipt-gallery" class="dc-gallery" aria-labelledby="dc-gallery-title">
+  <header>
+    <b id="dc-gallery-title"></b>
+    <span class="dc-gallery-hint">Bấm ảnh để xem lớn</span>
+    <span class="dc-gallery-position" aria-live="polite"></span>
+    <button type="button" data-gallery-fit>Vừa khung</button>
+    <button type="button" data-gallery-close aria-label="Đóng ảnh" autofocus>×</button>
+  </header>
+  <div class="dc-gallery-images">
+    <section data-group="sample"><h3>Hình mẫu</h3><div></div></section>
+    <section data-group="finished"><h3>Thành phẩm</h3><div></div></section>
+  </div>
+  <button type="button" data-gallery-prev aria-label="Ảnh trước">‹</button>
+  <button type="button" data-gallery-next aria-label="Ảnh sau">›</button>
+</dialog>
 {% endblock %}
-{% block extra_js %}<script defer src="{% static 'js/dat_coc.js' %}?v=20260913.promise-filter1"></script><script defer src="{% static 'js/dat_coc_editor.js' %}?v=20260921.phone-choices"></script>{% endblock %}
+{% block extra_js %}<script defer src="{% static 'js/dat_coc_requirements.js' %}?v=20261013.pair3"></script><script defer src="{% static 'js/dat_coc_stock_check.js' %}?v=desktop-r16"></script><script defer src="{% static 'js/dat_coc.js' %}?v=finished-r23"></script><script defer src="{% static 'js/dat_coc_editor.js' %}?v=finished-r23"></script><script defer src="{% static 'js/dat_coc_gallery.js' %}?v=finished-r23"></script>{% endblock %}

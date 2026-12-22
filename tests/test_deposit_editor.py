@@ -71,6 +71,30 @@ class EditorCalculationTests(SimpleTestCase):
         decoded=D.O.item_info(f.cleaned_data)
         self.assertEqual((decoded['Mode'],decoded['ProductCode'],decoded['Notes']),('new','Khách đặt','Khắc tên'))
 
+    def test_samples_follow_active_items_without_affecting_pmv_or_totals(self):
+        sample={'code':'SP765','name':'Bông mẫu','gold':'24K','weight':'2,170','unit':'g'}
+        item=self.row(Mode='new',ProductCode='Khách đặt',ProductDesc='Nhẫn đặt',Size='12',Notes='Giữ ghi chú',
+                      SampleCode=sample['code'],sample=sample)
+        plain={k:v for k,v in item.items() if k not in ('SampleCode','sample')}
+        quoted=E.calculate([{'DELETE':True},item],self.rates)
+        self.assertEqual(quoted['total'],E.calculate([plain],self.rates)['total'])
+        self.assertEqual(D.xml_lines([item]),D.xml_lines([plain]))
+        items=[dict(plain)]
+        E.restore_samples(items,{'lines':quoted['lines']})
+        self.assertEqual(items[0]['sample'],sample)
+        changed=[dict(plain,ProductDesc='Món khác')]
+        E.restore_samples(changed,{'lines':quoted['lines']})
+        self.assertNotIn('sample',changed[0])
+
+    def test_sample_grams_and_duplicate_codes(self):
+        c=MagicMock()
+        row=dict(ProductCode='SP01',ProductDesc='Nhẫn',GoldCode='18K',
+                 TotalWeight=Q('9.75'),DiamondWeight=Q('0.23'),WeightUnit='G')
+        c.query.return_value=[row]
+        self.assertEqual(E.sample_product(c,'SP01')['weight'],'9,520')
+        c.query.return_value=[row,row]
+        self.assertIsNone(E.sample_product(c,'SP01'))
+
     def test_compact_stock_uses_exact_inventory_values_not_posted_fields(self):
         from django.http import QueryDict
         post=QueryDict('',mutable=True)
@@ -141,6 +165,63 @@ from apps.pos.deposit_models import DepositOrderState
 
 
 class DepositPhotoTests(TestCase):
+    def test_photo_groups_keep_named_slots_and_read_only_preview(self):
+        from django.template.loader import render_to_string
+        photos = P.context(None, None, slots=P.FINISHED)
+        photos[0]['url'] = '/finished-1.jpg'
+        photos[2]['url'] = '/finished-3.jpg'
+        template = 'pos/_dat_coc_photos.html'
+        html = render_to_string(template, {'photos': photos, 'form': True})
+        self.assertIn('id="dc-photo-fields" hx-preserve', html)
+        self.assertNotIn('dc-photo-group--sample',html)
+        uid='b'*32
+        row=E.sample_context({'uid':uid},None,None)
+        row['photos'][1]['url']='/sample-2.jpg'
+        sample=render_to_string('pos/_dat_coc_sample.html',{'prefix':'items-0','sample':row,'form':True})
+        for group, key, count, limit in [(sample, f'sample_{uid}_', 1, 2), (html, 'finished', 2, 3)]:
+            self.assertIn(f'>{count}/{limit}</span>', group)
+            self.assertEqual(group.count('data-dc-photo-input'), 1)
+            self.assertEqual(group.count('data-dc-photo-pick="camera"'), 1)
+            self.assertEqual(group.count('data-dc-photo-pick="file"'), 1)
+            for index in range(1,limit+1):
+                self.assertIn(f'name="photo_{key}{index}"', group)
+                self.assertIn(f'name="remove_photo_{key}{index}" value="0"', group)
+        view = render_to_string(template, {'photos': photos})
+        self.assertNotIn('<input', view)
+        self.assertNotIn('data-dc-photo-pick', view)
+        self.assertEqual(view.count('data-dc-photo-preview'), 3)
+        self.assertIn('src="/finished-3.jpg"', view)
+
+    def test_per_sample_slots_and_third_finished_photo_are_private_and_cleaned_up(self):
+        from django.http import Http404
+        uid='a'*32
+        key=f'sample_{uid}_1'
+        stream=BytesIO()
+        Image.new('RGB',(2100,12),'purple').save(stream,'PNG')
+        files={'photo_'+k:SimpleUploadedFile('test.png',stream.getvalue(),content_type='image/png')
+               for k in (key,f'sample_{uid}_3','finished3','finished4')}
+        prepared=P.prepare(files,{uid})
+        self.assertEqual(set(prepared),{key,'finished3'})
+        state=DepositOrderState.objects.create(target='sandbox',trn_id='PHOTO2',pricing={'lines':[{'samples':[{'uid':uid}]}]})
+        with TemporaryDirectory() as folder, override_settings(BASE_DIR=Path(folder)):
+            P.save(state,prepared,{},sync_samples=True)
+            state.refresh_from_db()
+            path=state.photos[key]
+            response=P.photo_response('sandbox','PHOTO2',key)
+            try:
+                self.assertEqual(Image.open(BytesIO(b''.join(response.streaming_content))).size,(2100,12))
+            finally:
+                response.close()
+            with self.assertRaises(Http404):
+                P.photo_response('kk','PHOTO2',key)
+            P.save(state,{}, {'sync_sample_photos':'1','remove_photo_'+key:'1'})
+            self.assertEqual(state.photos[key],path)
+            state.pricing={'lines':[]}
+            with self.captureOnCommitCallbacks(execute=True):
+                P.save(state,{}, {},sync_samples=True)
+            self.assertFalse(P.storage().exists(path))
+            self.assertEqual(list(state.photos),['finished3'])
+
     def test_four_slots_persist_private_read_and_remove(self):
         stream=BytesIO(); Image.new('RGB',(20,12),'purple').save(stream,'PNG')
         prepared=P.prepare({'photo_'+key:SimpleUploadedFile('test.png',stream.getvalue(),content_type='image/png') for key in P.SLOTS})
@@ -166,6 +247,7 @@ class DepositPhotoTests(TestCase):
             # Ảnh thành phẩm vẫn sửa được khi cọc đã thu, không sửa chứng từ PMV.
             c=MagicMock(target='sandbox')
             edit_url=reverse('pos:dat_coc_photos_edit',args=['PHOTO1'])
+            c.query.return_value=[]
             with patch('apps.pmv.client.PmvClient',return_value=c),patch.object(D,'header',return_value={'TrnID':'PHOTO1','Status':'P'}):
                 opened=self.client.get(edit_url)
                 updated=self.client.post(edit_url,{'token':opened.context['token'],'remove_photo_finished2':'1'})

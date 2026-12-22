@@ -1,0 +1,12 @@
+{% load pos_extras %}
+<div class="bc-table-caption">Nhóm vàng × Tuổi vàng <span>SL: món · TL vàng: chỉ · T.Tiền: đồng</span></div>
+<div class="bc-cuon bc-cuon--sales" role="region" aria-label="Ma trận Vàng bán" tabindex="0">
+<table class="bc-bang bc-sales"><caption class="bc-sr">Vàng bán theo nhóm hàng và tuổi vàng 610, 980, 9999; mỗi tuổi có số lượng, trọng lượng vàng và thành tiền</caption>
+<thead>
+<tr><th rowspan="2" scope="col" class="bc-sales-name">Nhóm vàng</th>{% for ma in m.cot %}<th colspan="3" scope="colgroup" class="bc-sales-age bc-sales-age--{{ ma }}">Vàng {{ ma }}</th>{% endfor %}<th colspan="3" scope="colgroup" class="bc-sales-age bc-sales-sum">TỔNG</th></tr>
+<tr>{% for ma in m.cot %}<th scope="col" class="bc-sales-sl bc-sales-start">SL</th><th scope="col" class="bc-sales-weight">TL vàng</th><th scope="col" class="bc-sales-money">T.Tiền</th>{% endfor %}<th scope="col" class="bc-sales-sl bc-sales-start bc-sales-sum">SL</th><th scope="col" class="bc-sales-weight bc-sales-sum">TL vàng</th><th scope="col" class="bc-sales-money bc-sales-sum">T.Tiền</th></tr>
+</thead>
+<tbody>{% for n in m.dong %}<tr><th scope="row" class="bc-sales-name">{{ n.ten }}</th>{% for o in n.o %}{% include 'pos/_bao_cao_vang_ban_cells.html' %}{% endfor %}{% include 'pos/_bao_cao_vang_ban_cells.html' with o=n.tong sum=True %}</tr>{% endfor %}</tbody>
+<tfoot><tr><th scope="row" class="bc-sales-name">Tổng cộng</th>{% for o in m.tong_cot %}{% include 'pos/_bao_cao_vang_ban_cells.html' %}{% endfor %}{% include 'pos/_bao_cao_vang_ban_cells.html' with o=m.tong sum=True %}</tr></tfoot>
+</table></div>
+<p class="bc-sales-note">SJC được cộng vào tuổi 9999. Bảng chỉ thống kê 18K, 24K, N9999 và SJC; không tính các mã vàng khác.</p>

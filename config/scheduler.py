@@ -84,8 +84,31 @@ def _job_sync_hist():
     call_command("sync_hist", sync=True)
 
 
+def _job_gold_reference_fixing():
+    from django.db import close_old_connections
+    from apps.pos.price_fixing import collect_and_fix
+    close_old_connections()
+    try:
+        collect_and_fix()
+    finally:
+        close_old_connections()
+
+
 def start():
     scheduler = BlockingScheduler(timezone="Asia/Ho_Chi_Minh")
+    from apps.pos.price_stream import start as start_gold_stream
+    start_gold_stream()
+    print("Vàng tham khảo: bộ thu XAU giữ kết nối 1s + Eximbank riêng + MIN/MAX/TB trong ngày.",flush=True)
+
+    from apps.pos.mobile_order_items import sync_pending_items
+    from apps.pos.customer_search import scheduled_sync
+    scheduler.add_job(scheduled_sync, IntervalTrigger(seconds=20), name="Chỉ mục tìm khách KK trên GIANG",
+                      max_instances=1, coalesce=True)
+    from apps.pos.day_close_gold_sync import sync_pending_gold
+    scheduler.add_job(sync_pending_gold, IntervalTrigger(minutes=1), name='Chốt ngày: đồng bộ vàng dẻ KHKT', max_instances=1, coalesce=True)
+    scheduler.add_job(sync_pending_items, IntervalTrigger(seconds=20), name='Chi tiết đơn mobile chờ đồng bộ', max_instances=1, coalesce=True)
+    from apps.pos.mobile_camera import purge_photos
+    scheduler.add_job(purge_photos, IntervalTrigger(minutes=1), name='Xóa ảnh Camera hết 24 giờ', max_instances=1, coalesce=True)
     # misfire_grace_time=3600: máy bật muộn trong vòng 1h vẫn CHẠY BÙ thay vì bỏ lượt (lý do đổi giờ 02:00→09:30)
     scheduler.add_job(_job_backup_pmv, CronTrigger(hour="9,21", minute=30), name="Backup PMV + kho lịch sử 09:30 & 21:30",
                       max_instances=1, coalesce=True, misfire_grace_time=3600)

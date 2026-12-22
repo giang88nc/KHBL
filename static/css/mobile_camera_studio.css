@@ -1,0 +1,19 @@
+.camera.scan{width:calc(100% + 20px);margin:0 -10px;aspect-ratio:16/9;max-height:340px;border-radius:0;background:#061713;isolation:isolate}
+.camera.scan .guide{inset:13% 5%;border:0;border-radius:8px;box-shadow:0 0 0 100vmax #02151255;transform:none;filter:none}
+.guide-corners{position:absolute;inset:0;border-radius:8px;background:linear-gradient(#89ffe5,#89ffe5) left top/30px 3px no-repeat,linear-gradient(#89ffe5,#89ffe5) left top/3px 30px no-repeat,linear-gradient(#89ffe5,#89ffe5) right top/30px 3px no-repeat,linear-gradient(#89ffe5,#89ffe5) right top/3px 30px no-repeat,linear-gradient(#89ffe5,#89ffe5) left bottom/30px 3px no-repeat,linear-gradient(#89ffe5,#89ffe5) left bottom/3px 30px no-repeat,linear-gradient(#89ffe5,#89ffe5) right bottom/30px 3px no-repeat,linear-gradient(#89ffe5,#89ffe5) right bottom/3px 30px no-repeat;filter:drop-shadow(0 0 4px #2fffd299)}
+.camera.scanning.scan .guide:after{left:1%;right:1%;height:2px;background:#c0fff0;box-shadow:0 0 4px #fff,0 0 12px #3affcc,0 -8px 18px #3affcc55;animation:studio-scan 1.8s ease-in-out infinite}
+.scan-format{position:absolute;bottom:7px;left:50%;transform:translateX(-50%);border:1px solid #ffffff30;border-radius:20px;padding:3px 10px;color:#ddfff7;background:#062a25b3;font-size:10px;font-weight:650;white-space:nowrap;pointer-events:none}
+.camera.detected{animation:studio-success .85s ease-out;box-shadow:none}
+.camera.detected .guide{transform:none;filter:none}.camera.detected .guide:after{animation:none;opacity:0}.camera.detected .guide-corners{filter:drop-shadow(0 0 8px #48ffb8)}
+.camera.detected .scan-confirm{display:grid;place-items:center;width:58px;height:58px;background:#00a97f;line-height:1;border:2px solid #caffef;box-shadow:0 0 0 8px #00ca9333,0 0 26px #33ffb677;animation:studio-check .35s ease-out}
+.camera.detected .scan-format{color:#fff;background:#087b75;border-color:#65ffcc}
+.capture-actions{display:flex;align-items:stretch;gap:8px;margin:12px 0 10px}
+.capture-actions .shutter{display:flex;flex:1;align-items:center;justify-content:center;gap:10px;width:auto;height:58px;min-height:58px;margin:0;border:1px solid #23bdac;border-radius:17px;background:linear-gradient(135deg,#0c9285,#075e62);color:#fff;box-shadow:0 5px 15px #077b7533,inset 0 1px 0 #ffffff35;font-size:15px;letter-spacing:1px;transition:transform .15s,box-shadow .15s}
+.capture-actions .shutter svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8}
+.capture-actions .upload{display:grid;place-items:center;flex:0 0 64px;min-height:58px;padding:0;border-radius:17px;background:linear-gradient(145deg,#fff,#dcefeb);border:1px solid #abd8d0;box-shadow:0 4px 12px #17333712;font-size:27px;transition:transform .15s}
+.capture-actions .shutter:active,.capture-actions .upload:active{transform:scale(.96)}.capture-actions .upload:focus-within{outline:3px solid #5fe6ce;outline-offset:2px}
+.capture-actions .upload input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+@keyframes studio-scan{0%,100%{top:4%;opacity:.7}50%{top:95%;opacity:1}}
+@keyframes studio-success{0%{box-shadow:inset 0 0 0 3px #62ffbc,inset 0 0 70px #1bf0a855}100%{box-shadow:inset 0 0 0 0 #62ffbc00,inset 0 0 0 #1bf0a800}}
+@keyframes studio-check{0%{transform:translate(-50%,-50%) scale(.6);opacity:0}70%{transform:translate(-50%,-50%) scale(1.12)}100%{transform:translate(-50%,-50%) scale(1);opacity:1}}
+@media(prefers-reduced-motion:reduce){.camera.scanning.scan .guide:after,.camera.detected,.camera.detected .scan-confirm{animation:none}.capture-actions .shutter,.capture-actions .upload{transition:none}}

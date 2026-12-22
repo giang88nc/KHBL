@@ -19,8 +19,9 @@ class MoneyFlowPhaseOneTests(TestCase):
         self.client.force_login(user)
         from django.conf import settings
         self.client.cookies['khbl_mobile_session']=self.client.cookies[settings.SESSION_COOKIE_NAME].value
-        for code, age, amount in [('RECENT', 30, 100), ('OLDER', 90, 100),
-                                  ('EXPIRED', 1441, 100), ('ZERO', 10, 0)]:
+        old_bill = '26-09-16-000123'
+        for code, age, amount in [('RECENT', 30, 100), ('BOUNDARY', 60, 100), ('OLDER', 61, 100),
+                                  (old_bill, 1441, 100), ('ZERO', 10, 0)]:
             stamp = now - dt.timedelta(minutes=age)
             bill = self.bill(code, trn_date=stamp.date(), trn_time=stamp.strftime('%H:%M:%S'),
                              bill_code=code, tong=amount, emp_id='NV1')
@@ -33,18 +34,43 @@ class MoneyFlowPhaseOneTests(TestCase):
                 response = self.client.get('/banle/mobile/money-in/', {'key': key, 'mine':mine})
                 self.assertEqual(response.status_code, 200)
                 return [r.source_id for r in response.context['rows']]
-            self.assertEqual(ids(), ['RECENT'])
+            # Danh sách mặc định chỉ hiển thị 60 phút gần nhất, kể cả qua nửa đêm.
+            self.assertEqual(ids(), ['RECENT', 'BOUNDARY'])
             self.assertEqual(ids('OLDER'), ['OLDER'])
             self.assertEqual(ids('OLD'), [])
-            self.assertEqual(ids('EXPIRED'), [])
+            # Tra chính xác mã bán hàng không giới hạn thời gian, kể cả mã QR ngắn.
+            for key in (old_bill, '260916000123', '260916123'):
+                with self.subTest(key=key):
+                    self.assertEqual(ids(key), [old_bill])
+            self.assertEqual(ids('260916'), [])
             self.assertEqual(ids('ZERO'), [])
             from types import SimpleNamespace
             with patch('apps.pmv.models.pmv_user_for_web_user',return_value=SimpleNamespace(emp_id='NV1')):
-                self.assertEqual(ids(mine='1'), ['RECENT'])
+                self.assertEqual(ids(mine='1'), ['RECENT', 'BOUNDARY'])
             with patch('apps.pmv.models.pmv_user_for_web_user',return_value=SimpleNamespace(emp_id='NV2')):
                 self.assertEqual(ids(mine='1'), [])
+                self.assertEqual(ids(old_bill, mine='1'), [old_bill])
             with patch('apps.pmv.models.pmv_user_for_web_user',return_value=None):
                 self.assertEqual(ids(mine='1'), [])
+
+    def test_historical_retail_bill_can_be_read_but_cannot_issue_new_qr(self):
+        from django.utils import timezone
+        from apps.pos import money_in
+
+        now = timezone.make_aware(dt.datetime(2026, 9, 17, 0, 30))
+        bill = self.bill('TRB260900000123', trn_date=dt.date(2026, 9, 16), bill_code='26-09-16-000123')
+        MF.sync_gold_bills(trn_ids=[bill.trn_id], target='kk')
+        flow = MoneyFlow.objects.get(source_id=bill.trn_id)
+        snap = dict(TrnID=bill.trn_id, BillCode=bill.bill_code, TrnDate='2026-09-16',
+                    TrnTime='23:59:00', PayAmount='1000', CashPay='1000', CardPay='0')
+        with patch.object(money_in.gateway, 'pmv_in_snapshot', return_value=snap), \
+                patch.object(money_in.timezone, 'localtime', return_value=now), \
+                patch.object(money_in.gateway, 'pmv_in_allocate') as allocate:
+            self.assertEqual(money_in.check_source(flow)[1], 1000)
+            with self.assertRaisesMessage(ValueError, 'hóa đơn trong ngày'):
+                MFP.save_instruction(flow, 'BANK', None, company_bank={'bank_bin': 'ACB', 'bank_number': '123'})
+            self.assertFalse(MoneyFlowPayment.objects.filter(flow=flow).exists())
+            allocate.assert_not_called()
 
     def setUp(self):
         self.today = dt.date.today()
@@ -92,11 +118,13 @@ class MoneyFlowPhaseOneTests(TestCase):
 
     def test_deposit_uses_payment_plan_without_writing_source(self):
         bill = self.bill("TDC000000000001", bill_kind="deposit", status="P", tong=0, tien_mat=0,
+                         bill_code=self.today.strftime('%y-%m-%d-000001'),
                          payment_plan={"cash": "300", "bank": "700", "bank_status": "matched"})
         MF.sync_gold_bills(self.today, self.today)
         flow = MoneyFlow.objects.get(source_id=bill.trn_id)
         self.assertEqual((flow.service, flow.direction, flow.expected_amount, flow.payment_status),
                          ("DEPOSIT", "IN", Decimal("1000"), "confirmed"))
+        self.assertEqual(flow.source_bill_code, bill.bill_code)
         bill.refresh_from_db()
         self.assertEqual(bill.tong, 0)
 

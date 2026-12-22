@@ -84,6 +84,10 @@ def dong_bo(request):
                 B.huy(trn, user_id=ph["user_id"], c=c)
             except Exception as exc:
                 return f"Không xóa được đơn chờ {g.get('bill_code') or trn}: {_loi_goi(exc)}"
+            # B.huy trả False khi đơn đã không còn trên PMV. Cả hai trường hợp
+            # đều phải đóng bản chiếu W, không ghi giỏ trống đè lên chứng từ cũ.
+            from . import gold_bill as GB
+            GB.danh_dau_xoa_ban(trn, target=c.target, bill_code=g.get("bill_code"), don_cho=True)
             g.update(trn_id="", bill_code="", status="")
         g["_fp"] = fp
         cart.save(request, g)
@@ -127,7 +131,7 @@ def dong_bo(request):
     cart.save(request, g)
     # ghi xuyên gold_bill (KK đã OK) — lỗi MySQL không chặn bán (GĐ chốt 08/09/2026)
     from . import gold_bill as GB
-    GB.upsert_tu_gio(g, status=B.NHAP, is_del=False, user=getattr(request, "user", None))
+    GB.upsert_tu_gio(g, status=B.NHAP, is_del=False, user=getattr(request, "user", None), target=c.target)
     return None
 
 

@@ -1,0 +1,95 @@
+<section id="stks-bar" class="stk-box stks-bar" data-url="{% url 'pos:check_stock_sessions' %}" aria-label="Phiên kiểm kê">
+  <div class="stks-info">
+    <div class="stks-title">
+      <h2 id="stks-title">Kiểm nhanh</h2>
+      <span class="stk-badge" id="stks-status" hidden></span>
+    </div>
+    <div class="stks-meta" id="stks-meta">{% if can_scan %}Tạo phiên để lưu phạm vi và kiểm tiếp vào ngày khác.{% else %}Mở danh sách phiên để xem tiến độ và kết quả kiểm kê.{% endif %}</div>
+  </div>
+  <div class="stks-actions">
+    <a class="stk-btn" id="stks-leave" href="{% url 'pos:check_stock_scan' %}" hidden>Về kiểm nhanh</a>
+    <button type="button" class="stk-btn" id="stks-browse" aria-haspopup="dialog">
+      <svg aria-hidden="true"><use href="#stk-time"/></svg>Phiên &amp; lịch sử
+    </button>
+    {% if can_scan %}
+    <button type="button" class="stk-btn stk-primary" id="stks-new" aria-haspopup="dialog" disabled>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Tạo phiên
+    </button>
+    <button type="button" class="stk-btn stk-primary" id="stks-close" aria-haspopup="dialog" hidden>
+      <svg aria-hidden="true"><use href="#stk-check"/></svg>Chốt phiên
+    </button>
+    {% endif %}
+  </div>
+</section>
+
+{% if can_scan %}
+<dialog class="stks-dialog" id="stks-create" aria-labelledby="stks-create-title">
+  <form id="stks-create-form" autocomplete="off">
+    <h2 id="stks-create-title">Tạo phiên kiểm kê</h2>
+    <label class="stks-field">Tên phiên
+      <input id="stks-name" type="text" maxlength="120" required autofocus placeholder="Bông 610 · Ca sáng">
+    </label>
+    <div class="stks-fields">
+      <label class="stks-field">Loại vàng<select id="stks-gold"></select></label>
+      <label class="stks-field">Nhóm vàng<select id="stks-group"></select></label>
+      <label class="stks-field">Quầy<select id="stks-section"></select></label>
+    </div>
+    <output id="stks-count" class="stks-count"></output>
+    <p>Phiên bắt đầu từ 0 sản phẩm đã kiểm. Danh sách được cố định theo tồn kho lúc tạo phiên.</p>
+    <div class="stk-alert" id="stks-create-error" role="alert" hidden></div>
+    <div class="stks-buttons">
+      <button type="button" class="stk-btn" data-dismiss>Hủy</button>
+      <button type="submit" class="stk-btn stk-primary" id="stks-start">Tạo và kiểm kê</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="stks-dialog" id="stks-confirm" aria-labelledby="stks-confirm-title">
+  <h2 id="stks-confirm-title">Chốt phiên kiểm kê?</h2>
+  <strong id="stks-confirm-name"></strong>
+  <div class="stks-meta" id="stks-confirm-scope"></div>
+  <dl class="stks-totals">
+    <div><dt>Trong phiên</dt><dd id="stks-total"></dd></div>
+    <div><dt>Đã kiểm</dt><dd id="stks-done"></dd></div>
+    <div><dt>Thiếu</dt><dd id="stks-missing"></dd></div>
+  </dl>
+  <p>Kết quả áp dụng cho toàn bộ phiên, kể cả sản phẩm đang ẩn bởi bộ lọc. Sau khi chốt, mọi máy chỉ có thể xem kết quả.</p>
+  <div class="stk-alert" id="stks-confirm-error" role="alert" hidden></div>
+  <div class="stks-buttons">
+    <button type="button" class="stk-btn" data-dismiss autofocus>Hủy</button>
+    <button type="button" class="stk-btn stk-primary" id="stks-finish">Xác nhận chốt</button>
+  </div>
+</dialog>
+{% endif %}
+
+<dialog class="stks-dialog stks-browser" id="stks-browser" aria-labelledby="stks-browser-title">
+  <header>
+    <h2 id="stks-browser-title">Phiên &amp; lịch sử kiểm kê</h2>
+    <button type="button" class="stk-btn" data-dismiss aria-label="Đóng">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+  </header>
+  <div class="stk-tabs">
+    <button type="button" id="stks-sessions" aria-pressed="true">Danh sách phiên</button>
+    <button type="button" id="stks-history" aria-pressed="false">Lịch sử sản phẩm</button>
+  </div>
+  <form id="stks-find" autocomplete="off">
+    <input id="stks-query" type="search" aria-label="Tìm tên phiên" placeholder="Tìm tên phiên" maxlength="120">
+    <select id="stks-filter" aria-label="Trạng thái phiên">
+      <option value="">Tất cả phiên</option>
+      <option value="open">Chưa chốt</option>
+      <option value="closed">Đã chốt</option>
+    </select>
+    <input id="stks-code" type="search" aria-label="Mã sản phẩm cần tra cứu" placeholder="Quét hoặc nhập đầy đủ mã sản phẩm" maxlength="100" spellcheck="false" hidden>
+    <button class="stk-btn stk-primary" type="submit">Tìm</button>
+  </form>
+  <div id="stks-message" role="status"></div>
+  <div id="stks-results"></div>
+  <div class="stk-pager" id="stks-pager" hidden>
+    <span id="stks-size"></span>
+    <div>
+      <button type="button" class="stk-btn" id="stks-prev" aria-label="Trang lịch sử trước">‹</button>
+      <span id="stks-page"></span>
+      <button type="button" class="stk-btn" id="stks-next" aria-label="Trang lịch sử sau">›</button>
+    </div>
+  </div>
+</dialog>

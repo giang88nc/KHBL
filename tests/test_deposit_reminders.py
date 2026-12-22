@@ -69,17 +69,28 @@ class ReminderTests(TestCase):
         m=self.message();row=self.row(promise=self.day)
         R.record_sent(m,row);R.record_sent(m,row)
         self.assertEqual(DepositEvent.objects.filter(action='reminder_zalo').count(),1)
-        with patch.object(G,'pmv_deposit_zalo') as write:
+        with patch('apps.pos.deposit_application.assert_unlinked'),patch.object(G,'pmv_deposit_zalo') as write:
             R.sync_descriptions('sandbox');R.sync_descriptions('sandbox')
             write.assert_called_once_with('TDC1','2026-09-20',2,target='sandbox')
 
     def test_sync_failure_keeps_sent_and_pending_outbox(self):
         m=self.message();R.record_sent(m,self.row(promise=self.day))
-        with patch.object(G,'pmv_deposit_zalo',side_effect=ValueError('Full')) as write:
+        with patch('apps.pos.deposit_application.assert_unlinked'),patch.object(G,'pmv_deposit_zalo',side_effect=ValueError('Full')) as write:
             R.sync_descriptions('sandbox');R.sync_descriptions('sandbox')
             self.assertEqual(write.call_count,1)
         m.refresh_from_db();self.assertEqual(m.status,'sent')
         self.assertFalse(DepositEvent.objects.filter(action='reminder_synced').exists())
+
+    def test_completed_receipt_keeps_reminder_history_without_writing_pmv(self):
+        from apps.pos.deposit_application import LockedDeposit
+        m=self.message();R.record_sent(m,self.row(promise=self.day))
+        with patch('apps.pos.deposit_application.assert_unlinked',side_effect=LockedDeposit('Đã sử dụng')) as check, \
+             patch.object(G,'pmv_deposit_zalo') as write:
+            R.sync_descriptions('sandbox');R.sync_descriptions('sandbox')
+            check.assert_called_once()
+            write.assert_not_called()
+        self.assertTrue(DepositEvent.objects.filter(action='reminder_zalo').exists())
+        self.assertTrue(DepositEvent.objects.filter(action='reminder_skipped').exists())
 
 
 class DescriptionTests(SimpleTestCase):

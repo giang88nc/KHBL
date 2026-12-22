@@ -1,7 +1,9 @@
 {% extends "partials/modal_shell.html" %}{% load pos_extras %}
 {% block modal_title %}QR chuyển khoản{% endblock %}
 {% block modal_body %}
-{% if loi %}
+{% if pending %}
+  <p role="status">⏳ Đang đồng bộ chứng từ. Không chuyển lại tiền.</p>
+{% elif loi %}
   <div class="khbl-alert khbl-alert--do">{% icon "hethong" 16 %}<div>{{ loi }}</div></div>
   <p class="dim" style="margin-top:10px">Chọn ngân hàng nhận + nhập số tài khoản ở khối TÍNH TỔNG rồi bấm lại “Tạo QR”.</p>
 {% else %}

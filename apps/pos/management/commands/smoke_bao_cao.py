@@ -83,6 +83,22 @@ class Command(BaseCommand):
                 sum((n["hh"] for n in bc["nv"]), M.D0) == b["hh"]
                 and sum(n["so"] for n in bc["nv"]) == b["so"])
 
+        matrices = BC.bao_cao_ma_tran(c, ngay, ngay)["matrices"]
+        for matrix in matrices[:1]:
+            self.ok(f"ma trận {matrix['id']}: tổng hàng/cột khớp tổng bảng",
+                    all(sum((n["tong"][k] for n in matrix["dong"]), M.D0) == matrix["tong"][k]
+                        and sum((n[k] for n in matrix["tong_cot"]), M.D0) == matrix["tong"][k]
+                        for k in ("mon", "chi", "tien")))
+        eligible = [v for n in bc["nhom"] for v in n["vang"] if v["ma"].upper() in BC.TUOI_VANG_BAN]
+        self.ok("ma trận bán khớp các mã 18K, 24K, N9999, SJC",
+                all(sum((v[k] for v in eligible), M.D0) == matrices[0]["tong"][k]
+                    for k in ("mon", "chi", "tien")))
+        de = matrices[1]
+        self.ok("bảng dẻ + mã ngoài bảng: đổi khớp vàng cũ trong hóa đơn",
+                de["total"]["doi"]["tien"] + sum((n["doi"]["tien"] for n in de["ngoai_bang"]), M.D0) == b["vang_cu"])
+        self.ok("bảng dẻ + mã ngoài bảng: thâu khớp tiền thâu",
+                de["total"]["thau"]["tien"] + sum((n["thau"]["tien"] for n in de["ngoai_bang"]), M.D0) == bc["thau"]["tien"])
+
         n = dt.date(2026, 9, 12)
         self.ok("nút kỳ nhanh cắt đúng khoảng ngày",
                 BC.khoang_theo_ky("hom_nay", n) == ("2026-09-12", "2026-09-12")
@@ -121,9 +137,9 @@ class Command(BaseCommand):
         if sep:
             web.force_login(sep)
             b = web.get(f"/banle/bao-cao/?d1={ngay}&d2={ngay}").content.decode()
-            self.ok("trang BÁO CÁO mở được, đủ ba con số + cân đối vàng + nhân viên",
+            self.ok("trang BÁO CÁO mở được, đủ ba con số + bảng vàng bán + bảng dẻ + nhân viên",
                     all(x in b for x in ("DOANH THU THỰC", "DOANH THU RÒNG", "DOANH THU HH",
-                                         "CÂN ĐỐI VÀNG", "THEO NHÂN VIÊN")))
+                                         'id="bc-ban"', 'id="bc-de"', 'id="bc-nv"')))
             self.ok("menu có mục BÁO CÁO dùng icon ảnh", ">BÁO CÁO<" in b and "ico/baocao.png" in b)
             self.ok("đổi kỳ qua HTMX chỉ trả mảnh số liệu, không dựng lại cả trang",
                     "<html" not in web.get("/banle/bao-cao/?ky=7ngay",

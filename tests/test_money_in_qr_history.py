@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 from django.test import TestCase,SimpleTestCase
 from django.utils import timezone
-from apps.pos.models import MoneyFlow,MoneyFlowPayment
-from apps.pos.money_flow_payment import save_instruction
+from apps.pos.models import MoneyFlow, MoneyFlowBankReceipt, MoneyFlowPayment
+from apps.pos.money_flow_payment import DuplicateInstruction, reopen_instruction, save_instruction
 from apps.pos import money_in as MI
 from apps.pmv import gateway as G
 
@@ -18,13 +18,25 @@ class QRHistoryTests(TestCase):
         self.user=SimpleNamespace(username='test')
         self.source=patch.object(MI,'check_source');self.source.start();self.addCleanup(self.source.stop)
 
-    def save(self,amount=1000,account='123'):
+    def save(self,amount=1000,account='123', *, cash=None):
         return save_instruction(self.flow,'BANK',self.user,company_bank={**self.bank,'bank_number':account},
-                                custom_bank=amount,custom_cash=1000-amount,note='260917000014')
+                                custom_bank=amount,custom_cash=1000-amount if cash is None else cash,note='260917000014')
+
+    def receive(self, pk, amount, account='123', status='applied'):
+        return MoneyFlowBankReceipt.objects.create(
+            flow=self.flow, notification_id=pk, bank_identity=f'ACB-{pk}', amount=amount,
+            direction='IN', bank_account=account, status=status, evidence={'bank_name': 'ACB'})
 
     def test_reuse_and_supersede_keep_history(self):
-        a=self.save();b=self.save()
-        self.assertEqual((a.pk,a.qr_payload,a.updated_at),(b.pk,b.qr_payload,b.updated_at))
+        # Tạo trùng bị chặn. Chỉ thao tác mở lại mới dùng ID và nội dung QR cũ.
+        a = self.save()
+        original = a.pk, a.qr_key, a.qr_payload, a.updated_at
+        with self.assertRaises(DuplicateInstruction) as duplicate:
+            self.save()
+        self.assertEqual(duplicate.exception.qr_ids, [a.pk])
+        a = MoneyFlowPayment.objects.get(flow=self.flow)
+        self.assertEqual((a.pk, a.qr_key, a.qr_payload, a.updated_at), original)
+        self.assertEqual(a.status, 'ready')
         c=self.save(300);a.refresh_from_db()
         self.assertEqual(a.status,'superseded')
         self.assertNotEqual(c.pk,a.pk)
@@ -32,12 +44,52 @@ class QRHistoryTests(TestCase):
         self.assertEqual(c.status,'superseded')
         self.assertEqual(MoneyFlowPayment.objects.filter(flow=self.flow,status='ready').count(),1)
         self.assertEqual(MoneyFlowPayment.objects.count(),3)
-        self.assertEqual(self.save().pk,a.pk)
+        with self.assertRaises(DuplicateInstruction) as duplicate:
+            self.save()
+        self.assertEqual(duplicate.exception.qr_ids, [a.pk])
+        self.assertEqual(MoneyFlowPayment.objects.get(flow=self.flow, status='ready').pk, d.pk)
+        reopened = reopen_instruction(self.flow, a.pk, self.user)
+        self.assertEqual((reopened.pk, reopened.qr_key, reopened.qr_payload), original[:3])
+        self.assertEqual(MoneyFlowPayment.objects.get(flow=self.flow, status='ready').pk, a.pk)
+        self.assertEqual(MoneyFlowPayment.objects.count(), 3)
         d.refresh_from_db();self.assertEqual(d.status,'superseded')
 
     def test_success_is_not_reopened_as_ready(self):
-        a=self.save();a.status='success';a.active_key=None;a.save()
-        self.assertEqual(self.save().status,'success')
+        # HĐ 1.000 đồng nhận hai lần 500 đồng vào cùng tài khoản.
+        first = self.save(500, cash=500)
+        self.receive(1, 500)
+        self.assertEqual(MI.response(self.flow, first)['status'], 'success')
+        first.refresh_from_db()
+        stamp = first.updated_at
+        self.assertIsNone(first.active_key)
+        self.assertEqual(reopen_instruction(self.flow, first.pk, self.user).status, 'success')
+        second = self.save(500, cash=0)
+        self.assertNotEqual(second.pk, first.pk)
+        self.assertNotEqual(second.qr_key, first.qr_key)
+        self.assertEqual((second.received_before, second.received_account_before), (500, 500))
+        self.assertEqual(second.status, 'ready')
+        self.assertEqual(MI.response(self.flow, second)['status'], 'partial')
+        first.refresh_from_db()
+        self.assertEqual((first.status, first.updated_at, first.active_key), ('success', stamp, None))
+        self.receive(2, 500)
+        result = MI.response(self.flow, second)
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['fully_bank_paid'])
+        with self.assertRaises(ValueError):
+            self.save(500)
+        self.assertEqual(MoneyFlowPayment.objects.filter(flow=self.flow, status='success').count(), 2)
+
+    def test_cancelled_duplicate_and_pending_receipt_cannot_confirm_qr(self):
+        qr = self.save(300)
+        self.receive(1, 300, status='pending')
+        self.assertEqual(MI.response(self.flow, qr)['status'], 'waiting')
+        qr.status, qr.active_key = 'cancelled', None
+        qr.save(update_fields=['status', 'active_key'])
+        with self.assertRaises(DuplicateInstruction):
+            self.save(300)
+        with self.assertRaises(ValueError):
+            reopen_instruction(self.flow, qr.pk, self.user)
+        self.assertEqual(MoneyFlowPayment.objects.get(flow=self.flow).status, 'cancelled')
 
     def test_many_accounts_and_amounts_without_count_limit(self):
         for i in range(12):
@@ -87,7 +139,6 @@ class QRHistoryTests(TestCase):
         self.assertNotIn('section class="transfer-qr-list"',self.popup().content.decode())
 
     def test_history_filters_using_verified_remaining(self):
-        from apps.pos.models import MoneyFlowBankReceipt
         a=self.save(700);b=self.save(500);c=self.save(300)
         a.status='success';a.save(update_fields=['status'])
         MoneyFlowBankReceipt.objects.create(flow=self.flow,notification_id=998,bank_identity='test-history',amount=700,status='applied')
@@ -97,20 +148,49 @@ class QRHistoryTests(TestCase):
         self.assertIn('aria-label="Thành công"',html)
 
     def test_reopen_replaced_qr_ready_preserves_payload_and_rebases_receipts(self):
-        from apps.pos.money_flow_payment import reopen_instruction
-        from apps.pos.models import MoneyFlowBankReceipt
-        qr=self.save(300);self.save(700)
-        MoneyFlowBankReceipt.objects.create(flow=self.flow,notification_id=999,bank_identity='reopen',amount=700,status='applied')
-        result=reopen_instruction(self.flow,qr.pk,self.user)
-        self.assertEqual(result.status,'ready')
-        self.assertEqual(result.qr_payload,qr.qr_payload)
-        self.assertEqual(result.received_before,700)
-        self.assertNotEqual(MI.response(self.flow,result)['status'],'success')
+        """Tính lại số tiền còn phải thu khi mở lại, giữ nguyên mốc nhận trên QR."""
+        # Mốc tính theo lúc tạo QR. Tiền vào tài khoản khác chỉ giảm dư nợ chung.
+        qr = self.save(300)
+        other = self.save(700, '999')
+        self.receive(1, 700, account='999')
+        result = reopen_instruction(self.flow, qr.pk, self.user)
+        self.assertEqual((result.pk, result.qr_key, result.qr_payload), (qr.pk, qr.qr_key, qr.qr_payload))
+        self.assertEqual((result.status, result.received_before, result.received_account_before), ('ready', 0, 0))
+        other.refresh_from_db()
+        self.assertEqual(other.status, 'success')
+        state = MI.response(self.flow, result)
+        self.assertEqual((state['status'], Decimal(state['received']), Decimal(state['cash'])), ('partial', 700, 300))
         self.assertEqual(MoneyFlowPayment.objects.filter(flow=self.flow,status='ready').count(),1)
+        self.receive(2, 300)
+        self.assertEqual(MI.response(self.flow, result)['status'], 'success')
+
+    def test_reopen_counts_partial_transfer_since_original_qr_creation(self):
+        self.receive(1, 100)
+        qr = self.save(300, cash=600)
+        self.save(500, '999', cash=400)
+        self.receive(2, 125)
+        reopened = reopen_instruction(self.flow, qr.pk, self.user)
+        self.assertEqual((reopened.received_before, reopened.received_account_before), (100, 100))
+        self.assertEqual(MI.response(self.flow, reopened)['status'], 'partial')
+        self.receive(3, 175)
+        result = MI.response(self.flow, reopened)
+        self.assertEqual((result['status'], Decimal(result['cash'])), ('success', 600))
+        self.assertFalse(result['fully_bank_paid'])
+
+    def test_legacy_qr_without_account_baseline_still_uses_total_at_creation(self):
+        # Trước migration 0055 chỉ lưu tổng đã nhận trên hóa đơn.
+        self.receive(1, 400, account='999')
+        qr = MoneyFlowPayment.objects.create(
+            flow=self.flow, method='BANK', amount=300, received_before=400,
+            received_account_before=None, bank_account='123', bank_code='ACB',
+            transfer_content='260917000014', status='ready')
+        self.assertEqual(MI.response(self.flow, qr)['status'], 'partial')
+        self.receive(2, 300)
+        self.assertEqual(MI.response(self.flow, qr)['status'], 'success')
+        qr.refresh_from_db()
+        self.assertIsNone(qr.received_account_before)
 
     def test_reopen_rejects_amount_above_remaining(self):
-        from apps.pos.money_flow_payment import reopen_instruction
-        from apps.pos.models import MoneyFlowBankReceipt
         qr=self.save(500);self.save(300)
         MoneyFlowBankReceipt.objects.create(flow=self.flow,notification_id=999,bank_identity='reopen',amount=700,status='applied')
         with self.assertRaises(ValueError):reopen_instruction(self.flow,qr.pk,self.user)
@@ -136,8 +216,14 @@ class DirectGatewayTests(SimpleTestCase):
             '260921000154 GD 6264BIDVE26PXAG5 210926-18:16:48':'260921000154',
             '260921000151 GD 6264BIDVE26PVKQY 210926-18:12:01':'260921000151',
         }
-        for description,reference in samples.items():
-            self.assertEqual(codes(description),{reference})
+        bank_day = dt.date(2026, 9, 21)
+        for description, reference in samples.items():
+            with self.subTest(reference=reference):
+                self.assertEqual(codes(description, bank_day), {reference})
+                # HĐ cần đúng ngày, mã cầm đồ 14 số chỉ chứa năm và tháng.
+                next_day = bank_day + dt.timedelta(days=1)
+                self.assertEqual(codes(description, next_day), {reference} if len(reference) == 14 else set())
+                self.assertEqual(codes(description, dt.date(2026, 10, 1)), set())
 
     def test_money_split_write_is_retry_idempotent(self):
         for already_applied in (False,True):
@@ -171,7 +257,7 @@ class DirectGatewayTests(SimpleTestCase):
         saved='{"notes":[{"date":null,"text":"Giữ ghi chú"}],"Desc4":"666141168"}'
         cn=MagicMock();cur=cn.cursor.return_value;cur.rowcount=1
         cur.fetchall.return_value=[tuple(actual.values())]
-        cur.fetchone.side_effect=[None,(description,),(Decimal(1000),Decimal(700),Decimal(300),saved)]
+        cur.fetchone.side_effect=[None,None,(description,),(Decimal(1000),Decimal(700),Decimal(300),saved)]
         with patch.object(G,'_connect_dich',return_value=cn),patch('apps.pmv.models.PmvState.get',return_value='0'),patch.object(G,'_audit'):
             G.pmv_in_allocate('DEPOSIT',expected,300,bank_account='666141168',target='sandbox')
         write=next(x for x in cur.execute.call_args_list if x.args[0].startswith('UPDATE'))

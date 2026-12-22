@@ -32,7 +32,7 @@ LIVE_EDIT = env.bool("KHBL_LIVE_EDIT", default=True)
 if LIVE_EDIT:
     TEMPLATES[0]["APP_DIRS"] = False
     TEMPLATES[0]["OPTIONS"]["loaders"] = [
-        "django.template.loaders.filesystem.Loader",
+        "config.pos_templates.Loader",
         "django.template.loaders.app_directories.Loader",
     ]
     WHITENOISE_USE_FINDERS = True

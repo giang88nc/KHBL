@@ -51,7 +51,7 @@ https://tiemvangkimhanh2:8100, https://localhost:8100, https://127.0.0.1:8100, h
 	tls internal
 	encode zstd gzip
 	# GD chot 22/12/2026: log truy cap chi giu 3 ngay; KHONG ghi nhip 2 giay cua CHECK GOLD (~45% so dong log)
-	@cg_nhip path /banle/bao-cao/check-gold/theo-doi/
+	@cg_nhip path /banle/bao-cao/check-gold/theo-doi/ /banle/bao-cao/check-stock/theo-doi/
 	log_skip @cg_nhip
 	log {
 		output file D:/PYTHON/KHBL/logs/caddy-access.log {
@@ -67,5 +67,8 @@ https://tiemvangkimhanh2:8100, https://localhost:8100, https://127.0.0.1:8100, h
 	}
 	reverse_proxy 127.0.0.1:8101 {
 		header_up X-Forwarded-Proto https
+		# 22/12/2026: IP that cua may LAN (waitress xoa X-Forwarded-For) - CHECK BILL ghi "nguoi kiem" = may <IP>.
+		# Ghi DE moi gia tri may khach tu gui; Django chi tin header nay khi request den tu 127.0.0.1.
+		header_up X-KHBL-Client-IP {remote_host}
 	}
 }

@@ -39,7 +39,7 @@ def build_rates(existing, payload):
             if by_code[code]['Type'] != expected_type:
                 raise PriceError(f'Mã MSSQL {code} không đúng nhóm vàng đã cấu hình.')
             by_code[code]['BuyRate'] = mssql_rate(price, 'buy')
-            by_code[code]['SellRate'] = mssql_rate(price, 'sell')
+            by_code[code]['SellRate'] = mssql_rate(price, 'sell' if expected_type == 'G' else 'buy')
     for row in rows:
         if row['Type'] not in ('G', 'D', 'C'):
             raise PriceError('MSSQL có nhóm giá chưa hỗ trợ; chưa đồng bộ.')

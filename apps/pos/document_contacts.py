@@ -50,15 +50,20 @@ def overlay(kind, row, target='kk'):
     return row
 
 
-def overlay_many(kind, rows, target='kk'):
+def overlay_many(kind, rows, target='kk', *, isolate_pending=False):
     if target != 'kk':
         return rows
-    if DocumentContactWrite.objects.filter(source_type=kind,source_id__in=[str(r['TrnID']) for r in rows],target='kk',status='pending').exists():
+    pending=set(DocumentContactWrite.objects.filter(source_type=kind,source_id__in=[str(r['TrnID']) for r in rows],target='kk',status='pending').values_list('source_id',flat=True))
+    if pending and not isolate_pending:
         raise ValueError('Có liên hệ phiếu đang chờ đối soát; chưa gửi SMS.')
     contacts = {r.source_id:r for r in DocumentContact.objects.filter(source_type=kind, source_id__in=[str(r['TrnID']) for r in rows])}
     result=[]
     for row in rows:
         saved=contacts.get(str(row['TrnID']))
+        if isolate_pending and (str(row['TrnID']) in pending or
+                (saved and 'CustID' in row and saved.cust_id != str(row.get('CustID') or ''))):
+            result.append(dict(row,Phone='',CustName='',contact_warning='Cần xác minh liên hệ phiếu'))
+            continue
         if saved:
             if 'CustID' in row and saved.cust_id != str(row.get('CustID') or ''):
                 raise ValueError('CustID không khớp liên hệ phiếu '+str(row['TrnID']))

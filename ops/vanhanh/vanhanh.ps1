@@ -37,6 +37,8 @@
 #   4) Thieu dieu kien (dich vu MySQL, venv, khoa...) thi RESET KHONG tat gi ca.
 #   5) Tien trinh con bat bang Start-Process KHONG chuyen huong (ShellExecute): khong
 #      ke thua handle (cong khoa, ong dan) cua tien trinh goi.
+#   6) Thanh phan + vong giam sat tao qua WMI (TaoNgoaiJob) -> NGOAI job cua tac vu goi:
+#      mot su co dong job/cay tien trinh khong giet cung luc giam sat lan thanh phan.
 #  File nay CHI chua ky tu ASCII (PowerShell 5.1 doc sai chu Viet trong .ps1 khong BOM).
 # ============================================================
 param(
@@ -290,6 +292,19 @@ function Tat([switch]$TatHan) {
 }
 
 # ---------------------------------------------------------------- bat
+# Tao tien trinh qua WMI (Win32_Process.Create): cha la WmiPrvSE, NGOAI job/cay cua tac vu goi
+# -> tac vu bi dung / job bi dong / taskkill /T len nguoi goi KHONG keo sap ca he (su co 05/11/2026).
+# Tra PID (>0) hoac 0 neu WMI loi -> nguoi goi lui ve Start-Process nhu cu.
+function TaoNgoaiJob([string]$lenh, [string]$thuMuc) {
+    try {
+        $si = New-CimInstance -Namespace root/cimv2 -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -ErrorAction Stop -Arguments @{
+            CommandLine = $lenh; CurrentDirectory = $thuMuc; ProcessStartupInformation = $si }
+        if ($r.ReturnValue -eq 0) { return [int]$r.ProcessId }
+        Ghi ('  (WMI tao tien trinh tra ma {0} - dung Start-Process)' -f $r.ReturnValue)
+    } catch { Ghi ('  (WMI loi: {0} - dung Start-Process)' -f $_.Exception.Message) }
+    return 0
+}
 function BatThanhPhan($tp) {
     $luu = @{}
     if ($tp.Env) {
@@ -301,8 +316,12 @@ function BatThanhPhan($tp) {
     try {
         $loiRa = '2>&1'
         if ($tp.LogLoi) { $loiRa = '2>> "' + $tp.LogLoi + '"' }
-        $arg = '/d /s /c "' + $tp.Lenh + ' >> "' + $tp.Log + '" ' + $loiRa + '"'
-        Start-Process -FilePath $CMD -ArgumentList $arg -WorkingDirectory $tp.ThuMuc -WindowStyle Hidden -ErrorAction Stop
+        # bien moi truong dat ngay trong dong lenh cmd: tien trinh tao qua WMI KHONG ke thua env cua tien trinh nay
+        $datEnv = ''
+        if ($tp.Env) { foreach ($k in $tp.Env.Keys) { $datEnv += 'set "' + $k + '=' + $tp.Env[$k] + '"&' } }
+        $arg = '/d /s /c "' + $datEnv + $tp.Lenh + ' >> "' + $tp.Log + '" ' + $loiRa + '"'
+        $ma = TaoNgoaiJob ('"' + $CMD + '" ' + $arg) $tp.ThuMuc
+        if ($ma -le 0) { Start-Process -FilePath $CMD -ArgumentList $arg -WorkingDirectory $tp.ThuMuc -WindowStyle Hidden -ErrorAction Stop }
         Ghi ('  {0}: DA KHOI CHAY (cong {1}, log {2})' -f $tp.Ten, $tp.Cong, $tp.Log)
         return $true
     } catch {
@@ -322,8 +341,11 @@ function DamBaoGiamSat {
         return
     }
     $arg = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '" -CauHinh "' + $CauHinh + '" -Lenh giamsat'
-    try { Start-Process -FilePath $PSEXE -ArgumentList $arg -WorkingDirectory $GOC -WindowStyle Hidden -ErrorAction Stop }
-    catch { Hong ('Giam sat: khong khoi chay duoc: ' + $_.Exception.Message); return }
+    $ma = TaoNgoaiJob ('"' + $PSEXE + '" ' + $arg) $GOC
+    if ($ma -le 0) {
+        try { Start-Process -FilePath $PSEXE -ArgumentList $arg -WorkingDirectory $GOC -WindowStyle Hidden -ErrorAction Stop }
+        catch { Hong ('Giam sat: khong khoi chay duoc: ' + $_.Exception.Message); return }
+    }
     if (ChoCong $GIAMSAT 25) { Ghi ('  Giam sat: DA KHOI CHAY (cong khoa {0}, moi {1}s)' -f $GIAMSAT.Cong, $CH.ChuKyGiamSat) }
     else { Hong ('Giam sat: khong giu duoc cong khoa {0} sau 25s' -f $GIAMSAT.Cong) }
 }

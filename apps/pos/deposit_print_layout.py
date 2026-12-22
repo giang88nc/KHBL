@@ -10,8 +10,10 @@ BLOCKS = [
     dict(key='heading',ten='Tiêu đề + QR',sel='.customer-heading',left=3.38,top=19.05,w=93.24,h=9.05,fs=11),
     dict(key='info',ten='Thông tin khách / đặt',sel='.customer-info',left=3.38,top=29.52,w=93.24,h=8,fs=8.5),
     dict(key='items',ten='Bảng món giao khách',sel='.customer-content',left=3.38,top=38,w=93.24,h=16,fs=8.3),
-    dict(key='reminder',ten='Dòng lưu ý',sel='.customer-reminder',left=3.38,top=55.24,w=93.24,h=1.9,fs=7.5),
-    dict(key='employee',ten='Tên NV giao khách',sel='.customer-employee',left=50,top=57.5,w=46.62,h=2,fs=9),
+    dict(key='requirements',ten='Mô tả hàng đặt',sel='.customer-order-description',left=3.38,top=54.6,w=93.24,h=6,fs=8),
+    dict(key='terms',ten='Lưu ý cho khách',sel='.customer-notice',left=3.38,top=61.1,w=93.24,h=9.2,fs=7.5),
+    dict(key='reminder',ten='Dòng lưu ý',sel='.customer-reminder',left=3.38,top=70.8,w=93.24,h=1.9,fs=7.5),
+    dict(key='employee',ten='Tên NV giao khách',sel='.customer-employee',left=50,top=73,w=46.62,h=2,fs=9),
     dict(key='store',ten='Hai bản tiệm giữ',sel='.store-copies',left=17.57,top=76.19,w=79.05,h=21.9,fs=6.7),
 ]
 
@@ -53,7 +55,16 @@ def clean(data):
 def load():
     raw=PmvState.get(KEY,'')
     if raw:
-        try: return clean(json.loads(raw))
+        try:
+            saved=json.loads(raw);result=clean(saved)
+            if 'requirements' not in saved and 'terms' not in saved:
+                # Thêm hai vùng mới trước footer; giữ cấu hình QR/thông tin/bảng món.
+                for key in ('requirements','terms'):
+                    result[key]['left']=result['items']['left'];result[key]['w']=result['items']['w']
+                result['items']['h']=min(result['items']['h'],max(1,result['requirements']['top']-result['items']['top']-.6))
+                for key in ('reminder','employee'):
+                    result[key]['top']=max(result[key]['top'],defaults()[key]['top'])
+            return result
         except (ValueError,TypeError): pass
     result=defaults()
     result['_in']=G.load()[G.IN_KEY].copy()

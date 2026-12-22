@@ -1,0 +1,45 @@
+{
+  "at": "2026-10-19T09:40:26.840977+07:00",
+  "day": "2026-10-18",
+  "basis": "GoldWeight + DiamondWeight + Dirty; gold /100 chi, BK gram",
+  "record_id": 4,
+  "revision_before": 6,
+  "revision_after": 7,
+  "before": {
+    "exchange_bk": "0",
+    "purchase_bk": "0",
+    "exchange_18k": "67.44800000",
+    "exchange_24k": "74.41100000",
+    "exchange_610": "67.44800000",
+    "exchange_980": "26.49400000",
+    "purchase_18k": "21.51000000",
+    "purchase_24k": "43.84900000",
+    "purchase_610": "21.51000000",
+    "purchase_980": "7.95900000",
+    "exchange_9999": "47.91700000",
+    "purchase_9999": "35.89000000",
+    "exchange_other": "0",
+    "purchase_other": "0"
+  },
+  "after": {
+    "exchange_610": "71.97600000",
+    "exchange_980": "26.49400000",
+    "exchange_9999": "47.91700000",
+    "exchange_bk": "0",
+    "exchange_other": "0",
+    "exchange_18k": "71.97600000",
+    "exchange_24k": "74.41100000",
+    "purchase_610": "23.63000000",
+    "purchase_980": "7.95900000",
+    "purchase_9999": "35.89000000",
+    "purchase_bk": "0",
+    "purchase_other": "0",
+    "purchase_18k": "23.63000000",
+    "purchase_24k": "43.84900000"
+  },
+  "totals": {
+    "total_18k": "95.60600000",
+    "total_24k": "118.26000000"
+  },
+  "actual_unchanged": true
+}

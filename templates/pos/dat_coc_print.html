@@ -1,9 +1,9 @@
 {% load static pos_extras %}<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Xem trước · {{ pk }} · Phiếu đặt cọc</title>
-<link rel="stylesheet" href="{% static 'css/dat_coc_print.css' %}?v=20260913.firstpage">
+<link rel="stylesheet" href="{% static 'css/dat_coc_print.css' %}?v=20261013.description-font2">
 <style id="deposit-layout-css">{{ deposit_print_calibration|safe }}</style>
-<script defer src="{% static 'js/dat_coc_print.js' %}?v=20260913.firstpage"></script>
+<script defer src="{% static 'js/dat_coc_print.js' %}?v=20261013.description-font2"></script>
 </head><body>
 <header class="preview-toolbar">
   <div><strong>Xem trước · Giấy đảm bảo</strong><span>{{ pk }} · Giao khách + bản tiệm</span></div>
@@ -19,6 +19,11 @@
     <div class="customer-content" data-dc-block="items" data-fit-area>
       <table class="customer-items"><thead><tr><th>#</th><th>Sản phẩm</th><th>Vàng</th><th>Size</th><th>TL</th></tr></thead><tbody data-customer-items>{% for row in view_lines %}<tr><td class="number">{{ forloop.counter }}</td><td><span>[{{ row.ProductCode|default:'Khách đặt' }}]</span> <b>{{ row.ProductDesc }}</b>{% if row.SL > 1 %} × {{ row.SL }}{% endif %}</td><td>{% if row.GoldCode == 'N9999' %}9999{% else %}{{ row.GoldCode|tuoi }}{% endif %}</td><td>{{ row.Size|default:'—' }}</td><td class="number">{{ row.GoldWeight|floatformat:'3' }} {{ row.unit }}</td></tr>{% endfor %}</tbody></table>
     </div>
+    <section class="customer-order-description" data-dc-block="requirements" aria-label="Mô tả hàng đặt">{% if requirements_html %}<div data-fit-text><strong>Mô tả hàng đặt</strong><div class="customer-order-html">{{ requirements_html|safe }}</div></div>{% endif %}</section>
+    <section class="customer-notice" data-dc-block="terms" aria-label="Lưu ý cho khách"><div data-fit-text><strong>LƯU Ý:</strong>
+      <p>Phiếu cọc có hiệu lực <b>30 ngày kể từ ngày lập phiếu</b>. Quá thời hạn trên, nếu khách hàng không tiếp tục giao dịch, phiếu cọc <b>hết hiệu lực và tiền cọc không được hoàn lại</b>.</p>
+      <p><b>Giá trị hàng hóa được tính theo giá vàng, trọng lượng, tiền công và các khoản liên quan thực tế tại thời điểm hoàn tất giao dịch.</b></p>
+    </div></section>
     <footer class="customer-reminder" data-dc-block="reminder">Vui lòng giữ phiếu để đối chiếu khi nhận hàng.</footer>
     <div class="customer-employee" data-dc-block="employee">{{ work.responsible|default:'—' }}</div>
   </section>

@@ -66,7 +66,16 @@ class MobileSessionMiddleware(SessionMiddleware):
     """Keep desktop session untouched; mobile and its QR calls have a named cookie."""
     def process_request(self, request):
         ref=urlparse(request.META.get('HTTP_REFERER',''))
-        request.khbl_mobile_session=request.path.startswith('/banle/mobile/') or (
+        # The business webapp's photo picker uses the normal desktop login cookie
+        # and a separately signed, read-only gallery grant. Do not replace that
+        # cookie with the mobile employee session merely because the API URL lives
+        # under /banle/mobile/. Camera pages and their owner-scoped requests still
+        # use the isolated mobile session below.
+        is_web_camera_gallery = (
+            request.path.startswith('/banle/mobile/camera/photos/') and
+            bool(request.headers.get('X-Camera-Gallery'))
+        )
+        request.khbl_mobile_session=(not is_web_camera_gallery and request.path.startswith('/banle/mobile/')) or (
             request.path.startswith('/banle/check-money-flow/') and (
                 request.headers.get('X-KHBL-Mobile')=='1' or
                 (ref.netloc==request.get_host() and ref.path.startswith('/banle/mobile/'))))
@@ -80,7 +89,10 @@ class MobileSessionMiddleware(SessionMiddleware):
 
     def process_view(self, request, view_func, view_args, view_kwargs):
         # Public liveness probe: no identity queries, refresh, or session extension.
-        if request.resolver_match.url_name=='mobile_health':
+        if request.resolver_match.url_name in {'mobile_health', 'mobile_camera', 'mobile_camera_lookup', 'mobile_camera_decoder', 'mobile_camera_filter_scan', 'mobile_camera_filter_scan_result'}:
+            return None
+        if request.resolver_match.url_name in {'mobile_camera_photos', 'mobile_camera_photo'} and (
+                not request.user.is_authenticated or request.headers.get('X-Camera-Owner') or request.GET.get('owner')):
             return None
         if is_mobile_http(request):
             from .models import MoneyFlow, MoneyFlowPayment
@@ -136,9 +148,11 @@ class MobileSessionMiddleware(SessionMiddleware):
         if mobile_employee and is_mobile_admin(mobile_employee) and request.path.startswith('/banle/mobile/'):
             request.khbl_mobile_admin=True
             return None
-        allowed={'money_flow_mobile','money_flow_mobile_dashboard','money_flow_mobile_in','mobile_money_check','mobile_qr_image','mobile_qr_success','mobile_invoice',
-                 'mobile_orders','mobile_order_detail',
-                 'mobile_online','mobile_online_pickup',
+        allowed={'mobile_camera_launch','mobile_camera_photos','mobile_camera_photo','money_flow_mobile','money_flow_mobile_dashboard','money_flow_mobile_in','mobile_money_check','mobile_qr_image','mobile_qr_success','mobile_invoice',
+                 'mobile_orders','mobile_order_detail','mobile_order_photo',
+                 'mobile_online','mobile_online_stats','mobile_online_stats_excel','mobile_online_detail','mobile_online_pickup','mobile_online_update',
+                 'mobile_online_pickup_image','mobile_online_pickup_image_popup',
+                 'mobile_online_photo_codes',
                  'mobile_qr_list','mobile_qr_new','mobile_qr_detail','mobile_qr_check',
                  'mobile_auth_start','mobile_auth_callback','mobile_auth_result','mobile_password_login'}
         if route in allowed:
@@ -154,7 +168,15 @@ class MobileSessionMiddleware(SessionMiddleware):
 
     def process_response(self, request, response):
         response=super().process_response(request,response)
+        if (request.path.startswith('/banle/mobile/') and
+                not request.path.startswith('/banle/mobile/camera/') and
+                response.get('Content-Type','').startswith('text/html')):
+            # Live capture belongs only to the dedicated HTTPS scanner. This also
+            # covers a restored/direct mobile page and does not change WebAuthn.
+            response['Permissions-Policy']='camera=(), microphone=()'
         if getattr(request,'khbl_mobile_session',False):
+            # Keep the HTTPS scanner popup connected to an HTTP mobile opener.
+            response.setdefault('Cross-Origin-Opener-Policy','same-origin-allow-popups')
             response['Cache-Control']='no-store, private'
             if settings.SESSION_COOKIE_NAME in response.cookies:
                 cookie=response.cookies.pop(settings.SESSION_COOKIE_NAME)

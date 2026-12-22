@@ -539,18 +539,76 @@ class CheckGoldTests(TestCase):
         j3 = self.client.get(url + '&biet=' + biet, HTTP_HOST='127.0.0.1').json()
         self.assertEqual([g['ma'] for g in j3['moi']], ['D1'])           # chỉ đúng thẻ vừa đổi
 
-    def test_popup_ve_toi_da_200_dong_nhung_tong_tinh_du(self):
-        """Popup Phiếu bán vẽ tối đa 200 dòng mới nhất, tổng tiền vẫn tính trên TẤT CẢ (27/09/2026)."""
-        hd = [{'TrnID': f'T{i}', 'BillCode': f'26-09-27-{i:06d}', 'TrnTime': '10:00', 'CustName': '',
-               'EmpName': '', 'PayAmount': Decimal(1), 'CashPay': Decimal(1), 'CardPay': Decimal(0),
-               'Status': 'C', 'IsDel': '0'} for i in range(250)]
+    def test_popup_chia_trang_500_dong_tong_tinh_du(self):
+        """GĐ chốt 23/12/2026: popup hiện HẾT phiếu, chia trang 500 dòng; tổng tiền tính trên TẤT CẢ."""
+        hd = [{'TrnID': f'T{i}', 'BillCode': f'26-12-23-{i:06d}', 'TrnTime': f'{10 + i // 60:02d}:{i % 60:02d}:00',
+               'CustName': '', 'EmpName': '', 'PayAmount': Decimal(1), 'CashPay': Decimal(1), 'CardPay': Decimal(0),
+               'Status': 'C', 'IsDel': '0'} for i in range(650)]
         may = SimpleNamespace(query=lambda sql, params=(): hd if 'TRN_RT_BUYSELL' in sql else [])
         with patch('apps.pos.services.client', return_value=may):
-            r = self.client.get('/banle/bao-cao/check-gold/ds/ban/', HTTP_HOST='127.0.0.1')
-        h = r.content.decode()
-        self.assertIn('Đang hiện 200/250 dòng mới nhất', h)
-        self.assertIn('Tổng 250', h)                                     # tổng tiền = 250 × 1 ₫
-        self.assertEqual(h.count('class="cg-xem-hd"'), 200)
+            h1 = self.client.get('/banle/bao-cao/check-gold/ds/ban/', HTTP_HOST='127.0.0.1').content.decode()
+            h2 = self.client.get('/banle/bao-cao/check-gold/ds/ban/?trang=2', HTTP_HOST='127.0.0.1').content.decode()
+            h9 = self.client.get('/banle/bao-cao/check-gold/ds/ban/?trang=abc', HTTP_HOST='127.0.0.1').content.decode()
+        self.assertEqual(h1.count('class="cg-xem-hd"'), 500)
+        self.assertIn('Trang <b>1</b>/2 · dòng 1–500 / 650', h1)
+        self.assertIn('Tổng 650', h1)                                    # tổng = 650 × 1 ₫, không chỉ trang đang xem
+        self.assertEqual(h2.count('class="cg-xem-hd"'), 150)
+        self.assertIn('Trang <b>2</b>/2 · dòng 501–650 / 650', h2)
+        self.assertIn('Trang <b>1</b>/2', h9)                            # số trang hỏng → về trang 1, không 500
+        self.assertIn('26-12-23-000649', h1)                             # mới nhất (giờ lớn nhất) ở trang đầu
+
+    def test_popup_phieu_ban_hien_ca_huy_va_nhap_da_xoa_khoi_kk(self):
+        """KK xóa hẳn HĐ hủy / nháp bỏ → lấy lại từ money_flow is_void; tổng chỉ tính HĐ hợp lệ (23/12/2026)."""
+        from apps.pos.models import MoneyFlow
+        hom_nay = dt.date.today()
+        hd = [{'TrnID': 'T1', 'BillCode': '26-12-23-000001', 'TrnTime': '09:00:00', 'CustName': 'Chị A', 'EmpName': '',
+               'PayAmount': Decimal(1000), 'CashPay': Decimal(1000), 'CardPay': Decimal(0), 'Status': 'C', 'IsDel': '0'},
+              {'TrnID': 'T4', 'BillCode': '26-12-23-000004', 'TrnTime': '12:00:00', 'CustName': '', 'EmpName': '',
+               'PayAmount': Decimal(7), 'CashPay': Decimal(7), 'CardPay': Decimal(0), 'Status': 'W', 'IsDel': '0'}]
+        chung = dict(direction='IN', service='RETAIL', source_system='KHBL', source_type='gold_bill_retail',
+                     business_date=hom_nay, is_void=True, payment_status='void')
+        MoneyFlow.objects.create(source_id='T2', source_bill_code='26-12-23-000002', source_status='C',
+                                 expected_amount=500, cash_amount=500, customer_name='Anh B', **chung)
+        MoneyFlow.objects.create(source_id='T3', source_bill_code='26-12-23-000003', source_status='W',
+                                 expected_amount=300, cash_amount=300, **chung)
+        MoneyFlow.objects.create(source_id='T1', source_bill_code='26-12-23-000001', source_status='C',
+                                 expected_amount=999, **chung)                 # mã còn trên KK → không hiện trùng
+        may = SimpleNamespace(query=lambda sql, params=(): hd if 'TRN_RT_BUYSELL' in sql else [])
+        with patch('apps.pos.services.client', return_value=may):
+            h = self.client.get('/banle/bao-cao/check-gold/ds/ban/?d=' + hom_nay.isoformat(),
+                                HTTP_HOST='127.0.0.1').content.decode()
+        self.assertEqual(h.count('>26-12-23-000001<'), 1)                 # mã cũng nằm trong URL nút — đếm phần chữ
+        self.assertIn('<tr class="cg-dong--huy">', h)
+        self.assertIn('<tr class="cg-dong--nhap cg-dong--xoa">', h)
+        self.assertIn('<tr class="cg-dong--nhap">', h)                    # nháp còn trên KK (Status W)
+        self.assertIn('Nháp đã xóa', h)
+        self.assertIn('Anh B', h)
+        self.assertIn('2 nháp', h)
+        self.assertIn('1 đã hủy', h)
+        self.assertIn('Tổng 1.000', h)                                   # chỉ HĐ hợp lệ T1
+        self.assertEqual(h.count('class="cg-xem-hd"'), 2)                # HĐ đã xóa khỏi KK không có nút mở
+
+    def test_popup_phieu_coc_hien_ca_nhap_va_huy(self):
+        """Nút Phiếu cọc (23/12/2026): TRN_DATCOC trong ngày, đủ nháp W / hủy D; tổng cọc chỉ tính phiếu đã thu."""
+        coc = [{'TrnID': 'TDC1', 'TrnTime': '10:00:00', 'CustName': 'Chị C', 'EmpName': 'Lan', 'TienCoc': Decimal(1000),
+                'CashPay': Decimal(700), 'CardPay': Decimal(300), 'Status': 'P'},
+               {'TrnID': 'TDC2', 'TrnTime': '09:00:00', 'CustName': '', 'EmpName': '', 'TienCoc': Decimal(50),
+                'CashPay': Decimal(0), 'CardPay': Decimal(0), 'Status': 'W'},
+               {'TrnID': 'TDC3', 'TrnTime': '08:00:00', 'CustName': '', 'EmpName': '', 'TienCoc': Decimal(80),
+                'CashPay': Decimal(80), 'CardPay': Decimal(0), 'Status': 'D'}]
+        may = SimpleNamespace(query=lambda sql, params=(): coc if 'TRN_DATCOC' in sql else [])
+        with patch('apps.pos.services.client', return_value=may):
+            h = self.client.get('/banle/bao-cao/check-gold/ds/coc/', HTTP_HOST='127.0.0.1').content.decode()
+            trang = self.client.get('/banle/bao-cao/check-gold/', HTTP_HOST='127.0.0.1').content.decode()
+        self.assertIn('PHIẾU CỌC', h)
+        self.assertIn('Tổng cọc 1.000', h)
+        self.assertIn('TM 700', h)
+        self.assertIn('<tr class="cg-dong--nhap">', h)
+        self.assertIn('<tr class="cg-dong--huy">', h)
+        self.assertIn('Đã thu', h)
+        self.assertIn('1 nháp', h)
+        self.assertIn('1 đã hủy', h)
+        self.assertLess(trang.index('◎ Phiếu cọc'), trang.index('◈ Cầm đồ'))   # nút đặt TRƯỚC Cầm đồ
 
     def test_nut_ma_hd_trong_popup_mo_duoc_hoa_don(self):
         """Lỗi tới 22/12/2026: nút mã HĐ đóng popup bằng onclick → nút rời trang trước khi htmx gửi request, bấm

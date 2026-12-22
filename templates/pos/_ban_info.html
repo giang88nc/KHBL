@@ -26,7 +26,8 @@ Khách hàng (kèm nút +THÊM gắn liền input) · DANH SÁCH. BỎ nút CLEA
     {% else %}
       <input id="o-nv" class="khbl-input" autocomplete="off" placeholder="Nhập tên nhân viên"
              {% if phieu_chot %}disabled title="Đơn đang khóa"{% endif %}
-             hx-get="{% url 'pos:ban_tim_nv' %}" hx-trigger="focus, keyup changed delay:200ms"
+             hx-get="{% url 'pos:ban_tim_nv' %}" hx-trigger="khbl:staff, focus, keyup changed delay:200ms"
+             hx-sync="this:replace" data-exclude-id="{{ g.emp_sup|default:'' }}"
              hx-target="#nv-goiy" name="q">
       <div id="nv-goiy" class="pg-goiy"></div>
     {% endif %}
@@ -44,7 +45,8 @@ Khách hàng (kèm nút +THÊM gắn liền input) · DANH SÁCH. BỎ nút CLEA
     {% else %}
       <input id="o-nvsup" class="khbl-input" autocomplete="off" placeholder="Nhập tên nhân viên"
              {% if phieu_chot %}disabled title="Đơn đang khóa"{% endif %}
-             hx-get="{% url 'pos:ban_tim_nv' %}?muc=sup" hx-trigger="focus, keyup changed delay:200ms"
+             hx-get="{% url 'pos:ban_tim_nv' %}?muc=sup" hx-trigger="khbl:staff, focus, keyup changed delay:200ms"
+             hx-sync="this:replace" data-exclude-id="{{ g.emp|default:'' }}"
              hx-target="#nvsup-goiy" name="q">
       <div id="nvsup-goiy" class="pg-goiy"></div>
     {% endif %}
@@ -69,7 +71,8 @@ Khách hàng (kèm nút +THÊM gắn liền input) · DANH SÁCH. BỎ nút CLEA
       <div class="pg-inb">
         <input id="o-khach" class="khbl-input" autocomplete="off"
                placeholder="tên · số điện thoại · CCCD · quét QR thẻ CCCD" {% if phieu_chot %}disabled title="Đơn đang khóa"{% endif %}
-               hx-get="{% url 'pos:ban_tim_khach' %}" hx-trigger="keyup changed delay:220ms"
+               hx-get="{% url 'pos:ban_tim_khach' %}" hx-trigger="khbl:customer, keyup changed delay:220ms"
+               hx-sync="this:replace"
                hx-target="#khach-goiy" name="q">
         <button class="khbl-btn khbl-btn--outline pg-inb__btn" type="button"
                 title="Thêm khách hàng mới"

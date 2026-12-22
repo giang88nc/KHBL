@@ -1,5 +1,6 @@
-<p role="status">Đã lưu xác nhận tiền.</p>
+<p role="status">Đã lưu thông tin hóa đơn.</p>
+{% if row %}{% include 'pos/_mobile_invoice_ticket_state.html' with invoice_oob=True %}{% endif %}
 <script>
 if (typeof closeKhblModal === 'function') closeKhblModal();
-document.dispatchEvent(new CustomEvent('money-flow-reconciled'));
+document.dispatchEvent(new CustomEvent('money-flow-reconciled',{detail:{invoiceSaved:true,flowId:{{ row.pk|default:'0' }}}}));
 </script>

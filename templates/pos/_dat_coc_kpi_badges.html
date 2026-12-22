@@ -1,8 +1,9 @@
 <div id="dc-hero-kpis" class="dc-work-kpis dc-hero-badges" role="group" aria-label="Công việc theo phạm vi tìm kiếm"{% if kpi_oob %} hx-swap-oob="outerHTML"{% endif %}{% if not kpis %} hidden{% endif %}>
 {% if kpis %}
-  <button type="button" data-dc-work="pending" title="Lọc phiếu chưa giao"><b>{{ kpis.pending }}</b><span>Chưa giao</span></button>
-  <button type="button" data-dc-work="overdue" class="dc-kpi-urgent" title="Lọc phiếu quá hẹn"><b>{{ kpis.overdue }}</b><span>Quá hẹn</span></button>
-  <button type="button" data-dc-work="call" title="Lọc phiếu cần liên hệ"><b>{{ kpis.call }}</b><span>Cần liên hệ</span></button>
-  <button type="button" data-dc-work="money" title="Lọc phiếu cọc cần đối soát"><b>{{ kpis.money }}</b><span>Đối soát cọc</span></button>
+  <button type="button" data-dc-work="pending" aria-pressed="{% if form.quick.value == 'pending' %}true{% else %}false{% endif %}" title="Lọc phiếu chưa giao"><b>{{ kpis.pending }}</b><span>Chưa giao</span></button>
+  <button type="button" data-dc-work="overdue" aria-pressed="{% if form.quick.value == 'overdue' %}true{% else %}false{% endif %}" class="dc-kpi-urgent" title="Lọc phiếu quá hẹn"><b>{{ kpis.overdue }}</b><span>Quá hẹn</span></button>
+  <button type="button" data-dc-work="call" aria-pressed="{% if form.quick.value == 'call' %}true{% else %}false{% endif %}" title="Lọc phiếu cần liên hệ"><b>{{ kpis.call }}</b><span>Cần liên hệ</span></button>
+  <button type="button" data-dc-work="money" aria-pressed="{% if form.quick.value == 'money' %}true{% else %}false{% endif %}" title="Lọc phiếu cọc cần đối soát"><b>{{ kpis.money }}</b><span>Đối soát cọc</span></button>
+  {% if kpis.review != None %}<button type="button" data-dc-work="review" aria-pressed="{% if form.quick.value == 'review' %}true{% else %}false{% endif %}" class="dc-kpi-review" title="Phiếu có cảnh báo, kể cả lịch sử"><b>{{ kpis.review }}</b><span>Cần xác minh</span></button>{% endif %}
 {% endif %}
 </div>

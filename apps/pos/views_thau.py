@@ -199,7 +199,12 @@ def thau_anh_len(request):
             f = request.FILES.get("anh_" + slot)
             if not f:
                 continue
-            _luu_anh_slot(request, g, slot, _nen_anh(f))
+            data = _nen_anh(f)
+            _luu_anh_slot(request, g, slot, data)
+            if slot == 'qr':
+                import hashlib
+                raw = str(request.POST.get('camera_qr_text') or '')[:8192].strip()
+                request.session['thau_camera_qr'] = {'sha256': hashlib.sha256(data).hexdigest(), 'raw': raw}
             n += 1
     except ValueError as exc:                     # CCCD mà chưa chọn khách
         return _loi(request, str(exc), {"loi_o": "#o-khach"})
@@ -625,6 +630,9 @@ def thau_them(request):
         return _loi(request, KHOA_MSG)
     ma = (request.POST.get("gold") or "").strip()
     tong_tl, tl_hot = _so_tl(request.POST.get("tong_tl")), _so_tl(request.POST.get("tl_hot"))
+    dirty = ((tong_tl - tl_hot) * M.dec('0.03')).quantize(M.dec('0.001')) if request.POST.get('dirty_auto') == '1' else _so_tl(request.POST.get('dirty'))
+    if tl_hot < 0 or dirty < 0 or tl_hot + dirty >= tong_tl:
+        return _loi(request, 'TL hột và trừ dơ phải không âm; tổng phải nhỏ hơn tổng TL.', {"loi_o": "#t-dirty"})
     kieu = "ban" if request.POST.get("kieu") == "ban" else "thau"
     gia_dong = _so(request.POST.get("gia"))
     gia = gia_dong / M.RATE_SCALE if gia_dong else M.D0
@@ -646,13 +654,13 @@ def thau_them(request):
     gia = gia if gia > 0 else moc
     if gia <= 0:
         return _loi(request, f"Bảng giá chưa có giá {'bán ra' if kieu == 'ban' else 'thâu'} cho {de['GoldDesc']} — nhập tay", {"loi_o": "#t-gia"})
-    tien = M.buy_amount_standalone(tong_tl - tl_hot, gia, 100, 0, pu)
+    tien = M.buy_amount_standalone(tong_tl - tl_hot - dirty, gia, 100, 0, pu)
     if tien <= 0:
         return _loi(request, "Thành tiền phải lớn hơn 0", {"loi_o": "#t-tongtl"})
     g = TC.get(request)
     g["kieu_ui"] = kieu
     TC.save(request, g)
-    TC.them_dong(request, TC.dong(ma, de["GoldDesc"], pu, tong_tl, tl_hot, gia, kieu, tien))
+    TC.them_dong(request, TC.dong(ma, de["GoldDesc"], pu, tong_tl, tl_hot, gia, kieu, tien, dirty=dirty))
     return _oob(request)
 
 
@@ -706,7 +714,7 @@ def thau_tinh_lai(request):
             continue
         tien = M.buy_amount_standalone(M.dec(x["tl_vang"]), gia, 100, 0, x["unit"])
         moi.append(TC.dong(x["gold"], x["desc"], x["unit"], x["tong_tl"], x["tl_hot"], gia, kieu, tien,
-                           x.get("trn_id"), x.get("bill_code"), x.get("upd")))
+                           x.get("trn_id"), x.get("bill_code"), x.get("upd"), dirty=x.get('dirty', 0)))
     # GĐ chốt 08/09 tối: cùng LOẠI VÀNG & cùng GIÁ → gộp về 1 dòng (cộng tổng TL + hột). Dòng đã lưu W giữ trn_id
     # của dòng đầu; các trn_id bị gộp bớt → xóa hẳn trên KK (như bấm ×).
     gop, thu_tu, bo_kk = {}, [], []
@@ -717,9 +725,10 @@ def thau_tinh_lai(request):
             d = gop[k]
             tong = M.dec(d["tong_tl"]) + M.dec(x["tong_tl"])
             hot = M.dec(d["tl_hot"]) + M.dec(x["tl_hot"])
-            tien = M.buy_amount_standalone(tong - hot, M.dec(d["gia"]), 100, 0, d["unit"])
+            dirty = M.dec(d.get('dirty')) + M.dec(x.get('dirty'))
+            tien = M.buy_amount_standalone(tong - hot - dirty, M.dec(d["gia"]), 100, 0, d["unit"])
             gop[k] = TC.dong(d["gold"], d["desc"], d["unit"], tong, hot, d["gia"], d["kieu"], tien,
-                             d.get("trn_id"), d.get("bill_code"), d.get("upd"))
+                             d.get("trn_id"), d.get("bill_code"), d.get("upd"), dirty=dirty)
             if x.get("trn_id"):
                 bo_kk.append(x)
         else:
@@ -920,7 +929,10 @@ def thau_qr_quet(request):
         if not data:
             return _loi(request, "Chưa có ảnh ở ô QR chuyển khoản — chụp / chọn ảnh QR của khách trước", {"loi_o": "#o-ckscan"})
         try:
-            chuoi = QR.doc_anh(data)
+            import hashlib
+            stored = request.session.get('thau_camera_qr') or {}
+            chuoi = stored.get('raw', '') if stored.get('sha256') == hashlib.sha256(bytes(data)).hexdigest() else ''
+            chuoi = chuoi or QR.doc_anh(data)
         except RuntimeError as exc:
             return _loi(request, str(exc))
         if not chuoi:
@@ -1076,9 +1088,11 @@ def thau_thanh_toan(request):
             intent=dict(token=token,contact=DC.save_cart("KHBL_BUYGOLD",g,request.user.username))
             def created(trn_id):
                 x["trn_id"]=trn_id;TC.save(request,g);request.session.save()
+            if M.dec(x['tong_tl']) != M.dec(x['tl_hot']) + M.dec(x.get('dirty')) + M.dec(x['tl_vang']):
+                raise ValueError('Tổng TL không khớp TL hột + trừ dơ + TL vàng. Vui lòng kiểm tra dòng thâu.')
             row = B.luu_thau(trn_id=x.get("trn_id") or "", cust_id=cust_id, emp_id=g["emp"], till_id=ph["till_id"],
                              shop_id=ph["shop_id"], user_id=ph["user_id"], gold_code=x["gold"], gw=M.dec(x["tl_vang"]),
-                             dw=M.dec(x["tl_hot"]), rate=M.dec(x["gia"]), pct=100, add_money=add,
+                             dw=M.dec(x["tl_hot"]), dirty=M.dec(x.get('dirty')), rate=M.dec(x["gia"]), pct=100, add_money=add,
                              notes=g.get("ghi_chu") or "", unit=x["unit"], c=c, contact_intent=intent, on_created=created)
             ids.append(row["TrnID"])
         B.chot_thau_nhom(ids, till_id=ph["till_id"], user_id=ph["user_id"], ck_theo_phieu=None, c=c)   # KK: tiền mặt

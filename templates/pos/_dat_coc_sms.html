@@ -1,8 +1,8 @@
 {% extends 'partials/modal_shell.html' %}{% load static pos_extras %}{% comment %}
 📱 GỬI SMS · PHIẾU ĐẶT CỌC (GĐ chốt 19/09/2026 · lịch nhắc + Xem/XÓA 20/09/2026) — popup 90% màn hình, thân 2 cột:
   DS CHỌN (trái)  — phiếu tiến độ Hàng sẵn sàng TỚI HẠN một mức nhắc (mặc định) → tick → giờ gửi → TẠO SMS.
-                    Mức: Thông báo sẵn sàng (ngay) · Nhắc 1/2/3 khi quá hẹn ≥ 10/20/30 ngày · vừa có tin thì ẩn 10 ngày.
-                    Lọc "Tất cả" hiện cả phiếu chưa tới hạn kèm LÝ DO.
+                    Mức: Thông báo sẵn sàng (0–9 ngày từ ngày hẹn) · Nhắc 1/2/3 khi quá hẹn ≥ 10/20/30 ngày · vừa có tin thì ẩn 10 ngày.
+                    Mức nhắc Tất cả = các mức đang tới hạn; tiến độ cố định Hàng sẵn sàng.
   DS CHỜ (phải)   — tin nguồn khbl_deposit → Xem (thẻ tin đúng biến thật) · XÓA (xóa hẳn → phiếu trở lại DS CHỌN).
 Mọi thao tác trả lại NGUYÊN popup; htmx chỉ lấy #dcsms (hx-select). Hai form lọc luôn được kèm (hx-include).
 Thẻ Xem/MẪU nạp vào khung #dcsms-xem (outerHTML) từ _dat_coc_sms_the.html. Giờ hiển thị: giờ VN.
@@ -10,11 +10,11 @@ Không gọi mạng: tin chỉ nằm ở DS CHỜ. Logic: apps/pos/deposit_sms.p
 {% endcomment %}
 {% block modal_title %}📱 GỬI SMS · Thông báo hàng sẵn sàng{% endblock %}
 {% block modal_style %}width:90vw;max-width:90vw;height:90vh;max-height:90vh{% endblock %}
-{% block modal_body %}<link rel="stylesheet" href="{% static 'css/dat_coc_sms.css' %}">
+{% block modal_body %}<link rel="stylesheet" href="{% static 'css/dat_coc_sms.css' %}?v=20261012.promise-level2">
 <div id="dcsms" class="dcsms">
   <div class="dcsms__mau">
     <span>Mẫu ZNS <b class="mono">635720</b>{% if mau %} · {{ mau.template_name }} · Zalo: <b>{{ mau.status }}</b>{% if not mau.gui_duoc %} <i class="dcsms__warn">— mẫu CHƯA được duyệt/bật: tin chỉ nằm ở DS CHỜ, chưa tới khách</i>{% endif %}{% else %} <i class="dcsms__warn">— chưa có trong zalo_templates</i>{% endif %}</span>
-    <span>Lịch: {% for k, ng, n in mucs %}<b>{{ n }}</b>{% if ng %} (quá hẹn ≥ {{ ng }} ngày){% else %} (ngay khi sẵn sàng){% endif %}{% if not forloop.last %} · {% endif %}{% endfor %} · vừa nhắc ẩn {{ an_ngay }} ngày · gửi {{ gio_tu }}:00–{{ gio_den }}:00
+    <span>Lịch: {% for k, ng, n in mucs %}<b>{{ n }}</b>{% if ng %} (quá hẹn ≥ {{ ng }} ngày){% else %} (đến hẹn, dưới 10 ngày){% endif %}{% if not forloop.last %} · {% endif %}{% endfor %} · vừa nhắc ẩn {{ an_ngay }} ngày · gửi {{ gio_tu }}:00–{{ gio_den }}:00
       <button type="button" class="dc-btn dcsms__mau-nut" hx-get="{% url 'pos:dat_coc_sms_mau' %}" hx-target="#dcsms-xem" hx-swap="outerHTML">📄 MẪU SMS</button></span>
   </div>
   <div id="dcsms-xem" class="dcsms__xem" hidden></div>
@@ -26,27 +26,26 @@ Không gọi mạng: tin chỉ nằm ở DS CHỜ. Logic: apps/pos/deposit_sms.p
     <section class="dcsms__cot">
       <header class="dcsms__head"><h3>DS CHỌN <small>{{ ung_vien|length }} phiếu</small></h3></header>
       <form id="dcsms-loc" class="dcsms__loc" hx-get="{% url 'pos:dat_coc_sms' %}" hx-target="#dcsms" hx-select="#dcsms" hx-swap="outerHTML"
-            hx-include="#dcsms-loc2" hx-trigger="change, submit">
-        <label>Tiến độ<select class="khbl-select" name="tt">{% for v, n in trang_thai_phieu %}<option value="{{ v }}" {% if p.tt == v %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
-        <label>Ngày đặt từ<input class="khbl-input" type="date" name="d1" value="{{ p.d1 }}"></label>
-        <label>đến<input class="khbl-input" type="date" name="d2" value="{{ p.d2 }}"></label>
-        <label>Lịch nhắc<select class="khbl-select" name="tin"><option value="can" {% if p.tin == 'can' %}selected{% endif %}>Tới hạn cần gửi</option><option value="" {% if p.tin != 'can' %}selected{% endif %}>Tất cả (kèm lý do)</option></select></label>
+            hx-include="#dcsms-loc2" hx-trigger="change, submit, input changed delay:350ms from:input[name=q]">
+        <label>Tiến độ<select class="khbl-select" name="tt" aria-label="Tiến độ cố định"><option value="ready" selected>Hàng sẵn sàng</option></select></label>
+        <label>Mức nhắc<select class="khbl-select" name="muc"><option value="" {% if not p.muc %}selected{% endif %}>Tất cả</option>{% for k, ng, n in mucs %}<option value="{{ k }}" {% if p.muc == k %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
         <label class="dcsms__tim">Tìm<input class="khbl-input" name="q" value="{{ p.q }}" placeholder="Mã phiếu · tên · SĐT"></label>
       </form>
       <form id="dcsms-tao" class="dcsms__bang" hx-post="{% url 'pos:dat_coc_sms_tao' %}" hx-target="#dcsms" hx-select="#dcsms" hx-swap="outerHTML"
             hx-include="#dcsms-loc,#dcsms-loc2" hx-disabled-elt="find button[type=submit]">
         {% csrf_token %}
         <div class="dcsms__cuon"><table class="pg-tb">
-          <thead><tr><th class="w-x"><input type="checkbox" data-dcsms-all title="Chọn tất cả phiếu chọn được"></th><th>MÃ PHIẾU</th><th>NGÀY ĐẶT</th><th>KHÁCH</th><th>SĐT</th><th>HẸN</th><th class="r">QUÁ HẸN</th><th>MỨC SẼ GỬI</th><th>TIN GẦN NHẤT</th></tr></thead>
-          <tbody>{% for r in ung_vien %}<tr class="{% if not r.chon_duoc %}dcsms__khong{% endif %}" {% if r.ly_do %}title="{{ r.ly_do }}"{% endif %}>
+          <thead><tr><th class="w-x"><input type="checkbox" data-dcsms-all title="Chọn tất cả phiếu chọn được"></th><th>MÃ PHIẾU</th><th>NGÀY ĐẶT</th><th>KHÁCH</th><th>SĐT</th><th>LOẠI</th><th>HẸN</th><th class="r">QUÁ HẸN</th><th>MỨC SẼ GỬI</th><th>TIN GẦN NHẤT</th></tr></thead>
+          <tbody>{% for r in ung_vien %}<tr class="{% if r.chua_hen %}dcsms__chua-hen{% elif not r.chon_duoc %}dcsms__khong{% endif %}" {% if r.ly_do %}title="{{ r.ly_do }}"{% endif %}>
             <td class="w-x"><input type="checkbox" name="trn" value="{{ r.trn }}" data-dcsms-o {% if not r.chon_duoc or not can_edit %}disabled{% endif %}></td>
             <td class="mono">{{ r.ma }}</td><td>{{ r.ngay|date:"d/m/Y" }}</td><td>{{ r.khach }}</td>
             <td class="mono">{% if r.sdt_ok %}{{ r.sdt }}{% else %}<span class="dcsms__warn" title="Không có SĐT di động hợp lệ">{{ r.sdt|default:"— không SĐT" }}</span>{% endif %}</td>
+            <td><span class="dcsms__tin">{{ r.loai }}</span></td>
             <td>{{ r.hen|date:"d/m" }}</td>
             <td class="r mono">{% if r.qua_han is not None and r.qua_han > 0 %}<span class="dcsms__qua">{{ r.qua_han }} ngày</span>{% elif r.qua_han is not None %}—{% endif %}</td>
-            <td>{% if r.muc %}<span class="dcsms__muc dcsms__muc--{{ r.muc }}">{{ r.nhan_muc }}</span>{% else %}<small class="dcsms__lydo">{{ r.ly_do }}</small>{% endif %}</td>
+            <td>{% if r.muc %}<span class="dcsms__muc dcsms__muc--{{ r.muc }}">{{ r.nhan_muc }}</span>{% elif r.chua_hen %}<span class="dcsms__muc dcsms__muc--chua-hen">Chưa đến ngày hẹn</span>{% else %}<small class="dcsms__lydo">{{ r.ly_do }}</small>{% endif %}</td>
             <td>{% if r.tin %}<span class="dcsms__tin">{{ r.tin }}</span>{% endif %}</td>
-          </tr>{% empty %}<tr><td colspan="9" class="pg-tb__trong">Không có phiếu tới hạn nhắc theo bộ lọc.</td></tr>{% endfor %}</tbody>
+          </tr>{% empty %}<tr><td colspan="10" class="pg-tb__trong">Không có phiếu tới hạn nhắc theo bộ lọc.</td></tr>{% endfor %}</tbody>
         </table></div>
         <footer class="dcsms__chan">
           <label>Giờ gửi (giờ VN)<input class="khbl-input" type="datetime-local" name="gio" value="{{ gio_mac_dinh }}"></label>

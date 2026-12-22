@@ -446,8 +446,9 @@ def pmv_in_snapshot(service, bill_code, trn_id, *, target='kk'):
     table,total = IN_TABLES[service]
     columns = 'TrnID,BillCode,TrnDate,TrnTime,TrnDateTime_Upd,Status,CashPay,CardPay,'+total
     if service == 'RETAIL':columns += ',IsDel'
-    rows = pmv_read(f'SELECT {columns} FROM {table} WITH (NOLOCK) WHERE BillCode=?',
-                    (bill_code,),tag='money-in-source',target=target,audit=False,query_timeout=10)
+    predicate='TrnID=?' if service=='DEPOSIT' else 'BillCode=?'
+    rows = pmv_read(f'SELECT {columns} FROM {table} WITH (NOLOCK) WHERE {predicate}',
+                    (trn_id if service=='DEPOSIT' else bill_code,),tag='money-in-source',target=target,audit=False,query_timeout=10)
     if len(rows)!=1 or rows[0]['TrnID']!=trn_id:
         raise ValueError('BillCode không xác định duy nhất đúng chứng từ nguồn.')
     row=rows[0]
@@ -529,6 +530,43 @@ def pmv_invoice_update(kind, trn_id, bill_code, expected_stamp, posted, *, targe
             if any(got[c]!=wanted[c] for c in cols):raise ValueError('Đọc lại thông tin không khớp; đã hủy ghi.')
         if verify_only:cn.rollback()
         else:cn.commit()
+    except Exception:
+        if cn is not None:cn.rollback()
+        raise
+    finally:
+        if cn is not None:cn.close()
+
+
+def pmv_retail_tender_update(trn_id, bill_code, expected_stamp, tender, *, target='kk'):
+    """Save only customer cash tender/change; mobile order metadata lives in MySQL."""
+    from apps.pos.mobile_invoice import columns, stamp, money
+    from .models import PmvState
+    if target not in ('kk','sandbox') or (target=='kk' and not duoc_ghi_kk()) or PmvState.get('pmv_write_lock','0')=='1':
+        raise PmvBlocked('Chốt ghi PMV đang đóng.')
+    cols=columns('gold_bill_retail');cn=None
+    try:
+        cn=_connect_dich(target,autocommit=False);cn.timeout=15;cur=cn.cursor()
+        cur.execute('SELECT name FROM sys.triggers WHERE parent_id=OBJECT_ID(?) AND is_disabled=0',('TRN_RT_BUYSELL',))
+        if cur.fetchone():raise ValueError('Bảng có trigger đang bật; chưa ghi tiền khách.')
+        cur.execute('SELECT '+','.join(cols)+' FROM TRN_RT_BUYSELL WITH (UPDLOCK,HOLDLOCK) WHERE BillCode=?',(bill_code,))
+        rows=cur.fetchall()
+        if len(rows)!=1:raise ValueError('Mã phiếu không duy nhất.')
+        actual=dict(zip(cols,rows[0]))
+        if str(actual['TrnID'])!=str(trn_id) or stamp(actual)!=expected_stamp:
+            raise ValueError('Phiếu vừa thay đổi. Đóng và mở lại để kiểm tra.')
+        if actual['Status'] in ('D','VOID','CANCELLED') or str(actual['IsDel'])!='0':
+            raise ValueError('Phiếu đã hủy/xóa.')
+        total=money(actual['PayAmount']);bank=money(actual['CardPay']);received=money(tender)
+        if bank>total:raise ValueError('Tiền chuyển khoản vượt tổng bill.')
+        cash=total-bank;change=max(0,received-cash)
+        cur.execute('UPDATE TRN_RT_BUYSELL SET TienKhachTraThuc=?,TienTraLai=? WHERE TrnID=? AND BillCode=?',
+                    (received,change,trn_id,bill_code))
+        if cur.rowcount!=1:raise ValueError('Không cập nhật đúng một phiếu.')
+        cur.execute('SELECT TienKhachTraThuc,TienTraLai FROM TRN_RT_BUYSELL WHERE TrnID=? AND BillCode=?',(trn_id,bill_code))
+        got=cur.fetchone()
+        if not got or money(got[0])!=received or money(got[1])!=change:raise ValueError('Đọc lại tiền khách không khớp.')
+        cn.commit()
+        return received,change
     except Exception:
         if cn is not None:cn.rollback()
         raise
@@ -638,12 +676,14 @@ def pmv_in_allocate(service, expected, bank, *, bank_account='', target='kk', ve
         cur=cn.cursor()
         cur.execute('SELECT name FROM sys.triggers WHERE parent_id=OBJECT_ID(?) AND is_disabled=0',(table,))
         if cur.fetchone():raise ValueError('Bảng có trigger mới; cần kiểm tra tác động trước khi ghi trực tiếp.')
-        cur.execute(f"SELECT {','.join(columns)} FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE BillCode=?",(expected['BillCode'],))
+        predicate="TrnID=?" if service=="DEPOSIT" else "BillCode=?"
+        cur.execute(f"SELECT {','.join(columns)} FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE {predicate}",(expected["TrnID"] if service=="DEPOSIT" else expected["BillCode"],))
         rows=cur.fetchall()
         if len(rows)!=1:raise ValueError('Mã phiếu không còn duy nhất.')
         actual={k:str(v) if v is not None else '' for k,v in zip(columns,rows[0])}
         if any(actual[k]!=expected[k] for k in columns if k not in ('CashPay','CardPay')):
             raise ValueError('Phiếu thay đổi trong lúc đối soát; chưa ghi tiền.')
+        if service=='DEPOSIT':_deposit_require_unlinked(cur,expected['TrnID'])
         split=(Decimal(actual['CashPay'] or 0),Decimal(actual['CardPay'] or 0))
         before=(Decimal(expected['CashPay'] or 0),Decimal(expected['CardPay'] or 0))
         if split not in (before,(cash,bank)):raise ValueError('Phân bổ nguồn đã được tác vụ khác sửa.')
@@ -658,19 +698,18 @@ def pmv_in_allocate(service, expected, bank, *, bank_account='', target='kk', ve
                 cur.execute(f'UPDATE {table} SET CashPay=?,CardPay=?,Desc4=? WHERE TrnID=? AND BillCode=?',
                             (cash,bank,account_value,expected['TrnID'],expected['BillCode']))
         else:
-            cur.execute(f'SELECT Description FROM {table} WHERE TrnID=? AND BillCode=?',
-                        (expected['TrnID'],expected['BillCode']))
+            cur.execute(f'SELECT Description FROM {table} WHERE TrnID=?',(expected['TrnID'],))
             current_description=str(cur.fetchone()[0] or '')
             description=_deposit_description_account(current_description,account) if account else current_description
             changed=split!=(cash,bank) or current_description!=description
             if changed:
-                cur.execute(f'UPDATE {table} SET CashPay=?,CardPay=?,Description=? WHERE TrnID=? AND BillCode=?',
-                            (cash,bank,description,expected['TrnID'],expected['BillCode']))
+                cur.execute(f'UPDATE {table} SET CashPay=?,CardPay=?,Description=? WHERE TrnID=?',
+                            (cash,bank,description,expected['TrnID']))
         if changed:
             if cur.rowcount!=1:raise ValueError('Không cập nhật đúng một chứng từ.')
         meta_col='Desc4' if service=='RETAIL' else 'Description'
-        cur.execute(f'SELECT {total_col},CashPay,CardPay,{meta_col} FROM {table} WHERE TrnID=? AND BillCode=?',
-                    (expected['TrnID'],expected['BillCode']))
+        if service=='DEPOSIT':cur.execute(f'SELECT {total_col},CashPay,CardPay,{meta_col} FROM {table} WHERE TrnID=?',(expected['TrnID'],))
+        else:cur.execute(f'SELECT {total_col},CashPay,CardPay,{meta_col} FROM {table} WHERE TrnID=? AND BillCode=?',(expected['TrnID'],expected['BillCode']))
         saved=cur.fetchone()
         if tuple(saved[:3])!=(total,cash,bank):raise ValueError('Đọc lại tiền nguồn không khớp.')
         if service=='RETAIL' and account and str(saved[3] or '')!=account:
@@ -1016,6 +1055,238 @@ def pmv_deposit_zalo(trn_id, next_day, number, *, target, tag='datcoc-zalo'):
         if cn is not None: cn.close()
 
 
+
+def _deposit_require_unlinked(cur, trn_id):
+    """Lock both PMV application tables while editing or reconciling a receipt."""
+    cur.execute('SELECT TrnID FROM TRN_RT_BUYSELL_DatCoc WITH (UPDLOCK,HOLDLOCK) WHERE DatCocID=? UNION ALL SELECT TrnID FROM TRN_RT_CHANGE_DatCoc WITH (UPDLOCK,HOLDLOCK) WHERE DatCocID=?', (trn_id,trn_id))
+    if cur.fetchone():raise ValueError('Phiếu đã liên kết HĐ PMV; không cập nhật thêm thông tin hoặc tiền cọc.')
+
+
+def pmv_deposit_metadata(trn_id, expected, desired, *, target, tag='datcoc-metadata'):
+    """Đồng bộ thông tin đã duyệt; không thay tiền, Status, ShopID hoặc DT."""
+    import json
+    from .models import PmvState
+    from apps.pos import deposit_orders as O
+    if target not in ('kk','sandbox') or (target=='kk' and not duoc_ghi_kk()) or PmvState.get('pmv_write_lock','0')=='1':
+        raise PmvBlocked('Chốt ghi PMV đang đóng; thông tin đã giữ tại MySQL.')
+    if not isinstance(trn_id,str) or not re.fullmatch(r'[A-Za-z0-9-]{1,20}',trn_id): raise ValueError('Mã phiếu không hợp lệ.')
+    def metadata(desc):
+        info=O.parse_description(desc)
+        return (O.note_entries(desc),str(info['promise_date']),str(info.get('estimate')))
+    cn=None
+    try:
+        cn=_connect_dich(target,autocommit=False); cur=cn.cursor()
+        cur.execute('SELECT Description,EmpID FROM TRN_DATCOC WITH (UPDLOCK,HOLDLOCK) WHERE TrnID=?',(trn_id,))
+        row=cur.fetchone()
+        if row is None: raise ValueError('Phiếu không còn tồn tại; cần kiểm tra đồng bộ.')
+        _deposit_require_unlinked(cur,trn_id)
+        wanted=desired['Description']
+        try: zalo=json.loads(row[0] or '{}').get('zalo')
+        except (ValueError,AttributeError): zalo=None
+        if zalo is not None: wanted=O.merge_zalo(wanted,zalo)
+        if O.description_length(wanted)>500: raise ValueError('Thông tin vượt 500 ký tự PMV; đã giữ ở web, cần rút gọn để đồng bộ.')
+        already=metadata(row[0])==metadata(wanted) and (row[1] or '')==desired['EmpID']
+        if not already:
+            if metadata(row[0])!=metadata(expected['Description']) or (row[1] or '')!=expected['EmpID']:
+                raise ValueError('Thông tin PMV đã được sửa ngoài lượt này; cần kiểm tra, không ghi đè.')
+            cur.execute("SELECT EmpID FROM T_EMPLOYEE WITH (HOLDLOCK) WHERE EmpID=? AND ISNULL(Active,'1')='1'",(desired['EmpID'],))
+            if cur.fetchone() is None: raise ValueError('Nhân viên không còn hoạt động; cần chọn lại.')
+            cur.execute('UPDATE TRN_DATCOC SET Description=?,EmpID=?,TrnDateTime_Upd=GETDATE() WHERE TrnID=?',(wanted,desired['EmpID'],trn_id))
+            if cur.rowcount!=1: raise ValueError('Chưa cập nhật đúng một phiếu.')
+        cur.execute('SELECT Description,EmpID FROM TRN_DATCOC WHERE TrnID=?',(trn_id,))
+        actual=cur.fetchone()
+        if actual is None or metadata(actual[0])!=metadata(wanted) or (actual[1] or '')!=desired['EmpID']:
+            raise ValueError('Chưa xác minh thông tin PMV sau lưu.')
+        cn.commit(); _audit('EXEC',tag,f'[{target}] DATCOC metadata {trn_id}')
+        return actual[0]
+    except Exception as exc:
+        if cn is not None: cn.rollback()
+        _audit('EXEC',tag,f'[{target}] DATCOC metadata {trn_id}',ok=False,error=exc)
+        raise
+    finally:
+        if cn is not None: cn.close()
+
+
+
+def _guard_pcheck(target):
+    from .models import PmvState
+    if (target not in ('kk', 'sandbox') or (target == 'kk' and not duoc_ghi_kk())
+            or PmvState.get('pmv_write_lock', '0') == '1'):
+        raise PmvBlocked('Chốt ghi PMV đang đóng; chưa cập nhật PCheck.')
+
+
+def pmv_product_pcheck(codes, value, *, target, tag='deposit-pcheck'):
+    """12/10/2026: GĐ yêu cầu chỉ ghi T_PRODUCT.PCheck X/NULL, không thay tồn/tiền."""
+    codes=list(codes)
+    _guard_pcheck(target)
+    if value not in ('X',None):raise ValueError('PCheck chỉ được X hoặc NULL.')
+    if len(codes)>10000 or any(not isinstance(c,str) or not c or len(c)>100 or c=='Khách đặt' for c in codes):
+        raise ValueError('Danh sách mã kiểm hàng không hợp lệ.')
+    codes=sorted({c.casefold():c for c in codes}.values())
+    if not codes:return {}
+    cn=None
+    try:
+        cn=_connect_dich(target,autocommit=False);cur=cn.cursor()
+        cur.execute('SET XACT_ABORT ON')
+        actual={}
+        for start in range(0,len(codes),500):
+            batch=codes[start:start+500];marks=','.join('?' for _ in batch)
+            sql='SELECT ProductID,ProductCode,PCheck FROM T_PRODUCT WITH (UPDLOCK,HOLDLOCK) WHERE ProductCode IN ('+marks+')'
+            cur.execute(sql,tuple(batch));rows=list(cur.fetchall())
+            if len(rows)!=len(batch) or {str(r[1]).strip().casefold() for r in rows}!={c.casefold() for c in batch}:raise ValueError('Mã SP không tồn tại hoặc bị trùng trên KK; chưa ghi dấu kiểm.')
+            for pid,code,before in rows:
+                if before!=value:
+                    cur.execute('UPDATE T_PRODUCT SET PCheck=? WHERE ProductID=?',(value,pid))
+                    if cur.rowcount!=1:raise ValueError('Chưa cập nhật đúng một mã SP.')
+            cur.execute(sql,tuple(batch));after=list(cur.fetchall())
+            if len(after)!=len(batch) or any(r[2]!=value for r in after):raise ValueError('Chưa xác minh PCheck sau cập nhật.')
+            actual.update({str(r[1]).strip():r[2] for r in after})
+        cn.commit();_audit('EXEC',tag,f'[{target}] T_PRODUCT.PCheck={value!r} × {len(codes)}')
+        return actual
+    except Exception as exc:
+        if cn is not None:cn.rollback()
+        _audit('EXEC',tag,f'[{target}] PCheck × {len(codes)}',ok=False,error=exc)
+        raise
+    finally:
+        if cn is not None:cn.close()
+
+
+def pmv_stock_pcheck(codes, value, *, target, tag='check-stock', expected_ids=None):
+    """Quét một mã còn tồn hoặc gỡ dấu đúng các món đã xác nhận kiểm lại.
+
+    Dùng chung PCheck với Đặt cọc. Chỉ đổi X/NULL, không gọi proc sửa cả Check_SL.
+    Khi gỡ dấu phải đối chiếu ProductID trong danh sách đã xác nhận để không gỡ
+    nhầm món vừa đổi mã. Trả các mã thực sự đổi dấu, quét trùng trả [].
+    """
+    _guard_pcheck(target)
+    if (value not in ('X', None) or not isinstance(codes, list) or len(codes) > 100000
+            or (value == 'X' and len(codes) != 1)
+            or any(not isinstance(c, str) or not 1 <= len(c) <= 100 or c != c.strip()
+                   or not c.isprintable() or c.casefold() == 'khách đặt' for c in codes)):
+        raise ValueError('Danh sách mã kiểm kho không hợp lệ.')
+    if not codes:
+        return []
+    codes = sorted(codes, key=str.casefold)
+    keys = {c.casefold() for c in codes}
+    if len(keys) != len(codes):
+        raise ValueError('Danh sách kiểm kho có mã trùng.')
+    if value is None and expected_ids is None:
+        raise ValueError('Cần xác nhận danh sách sản phẩm trước khi kiểm lại.')
+    if expected_ids is not None:
+        if (not isinstance(expected_ids, dict) or len(expected_ids) != len(codes)
+                or any(not isinstance(c, str) or not pid for c, pid in expected_ids.items())):
+            raise ValueError('Mã sản phẩm không khớp danh sách kiểm kho.')
+        expected_ids = {c.casefold(): str(pid).strip() for c, pid in expected_ids.items()}
+        if expected_ids.keys() != keys:
+            raise ValueError('Mã sản phẩm không khớp danh sách kiểm kho.')
+
+    started = time.monotonic()
+    summary = f'[{target}] Kiểm kho PCheck={value!r} · {codes[0] if len(codes) == 1 else f"{len(codes)} mã"}'
+    cn = None
+    try:
+        cn = _connect_dich(target, autocommit=False, timeout=4)
+        cn.timeout = 5
+        cur = cn.cursor()
+        cur.execute('SET XACT_ABORT ON')
+        cur.execute('SET LOCK_TIMEOUT 3000')
+        cur.execute("SELECT name FROM sys.triggers WHERE parent_id=OBJECT_ID('T_PRODUCT') AND is_disabled=0")
+        if cur.fetchone():
+            raise ValueError('T_PRODUCT có trigger đang bật. Cần kiểm tra trước khi ghi dấu.')
+
+        changed = []
+        for start in range(0, len(codes), 500):
+            if time.monotonic() - started >= 15:
+                raise ValueError('Kiểm kho quá thời gian. Đã hủy cập nhật, vui lòng thử lại.')
+            batch = codes[start:start + 500]
+            marks = ','.join('?' for _ in batch)
+            sql = ("SELECT ProductID,ProductCode,PCheck FROM T_PRODUCT WITH (UPDLOCK,HOLDLOCK) "
+                   f"WHERE Status='I' AND ProductCode IN ({marks})")
+            cur.execute(sql, tuple(batch))
+            rows = cur.fetchall()
+            if (len(rows) != len(batch)
+                    or {r[1].strip().casefold() for r in rows} != {c.casefold() for c in batch}):
+                raise ValueError('Mã sản phẩm không còn trong kho hoặc bị trùng. Chưa cập nhật dấu kiểm.')
+            for pid, code, before in rows:
+                if expected_ids is not None and str(pid).strip() != expected_ids[code.strip().casefold()]:
+                    raise ValueError('Sản phẩm đã thay đổi. Hãy tải lại danh sách kiểm kho.')
+                if value is None and before != 'X':
+                    raise ValueError('Dấu kiểm đã thay đổi. Hãy tải lại danh sách kiểm kho.')
+                if value == 'X' and before not in (None, '', ' ', 'X'):
+                    raise ValueError('Sản phẩm có dấu kiểm khác. Cần kiểm tra trên PMV.')
+            if value == 'X' and rows[0][2] == 'X':
+                continue
+
+            # ProductCode là nvarchar, nhưng ProductID là varchar(15). Ép tham số thay vì
+            # để SQL Server chuyển kiểu cả cột khóa khi pyodbc gửi chuỗi Unicode.
+            ids = ','.join('CAST(? AS varchar(15))' for _ in rows)
+            required = "PCheck='X'" if value is None else "(PCheck IS NULL OR PCheck='')"
+            cur.execute(f"UPDATE T_PRODUCT SET PCheck=? WHERE Status='I' AND {required} "
+                        f"AND ProductID IN ({ids})", (value, *(r[0] for r in rows)))
+            if cur.rowcount != len(batch):
+                raise ValueError('Số sản phẩm cập nhật dấu kiểm không khớp.')
+            cur.execute(sql, tuple(batch))
+            after = cur.fetchall()
+            if (len(after) != len(rows)
+                    or {tuple(r) for r in after} != {(pid, code, value) for pid, code, _ in rows}):
+                raise ValueError('Chưa xác minh được dấu kiểm kho sau cập nhật.')
+            changed.extend(r[1].strip() for r in rows)
+        cn.commit()
+        _audit('EXEC', tag, f'{summary} · đổi {len(changed)}', ms=int((time.monotonic() - started) * 1000))
+        return changed
+    except Exception as exc:
+        if cn is not None:
+            cn.rollback()
+        _audit('EXEC', tag, summary, ok=False, error=exc, ms=int((time.monotonic() - started) * 1000))
+        raise
+    finally:
+        if cn is not None:
+            cn.close()
+
+
+def pmv_deposit_full_update(expected,params,cash,bank,*,target,verify_only=False):
+    """PASSCODE full edit: vendor DT update, retain receipt status/identity, no duplicate receive."""
+    from .models import PmvState
+    if target not in ('kk','sandbox') or (target=='kk' and not duoc_ghi_kk()) or PmvState.get('pmv_write_lock','0')=='1':raise PmvBlocked('Chốt ghi PMV đang đóng.')
+    if verify_only and target!='sandbox':raise ValueError('Chỉ thử rollback trên sandbox.')
+    keys=('TrnID','Status','CustID','TienCoc','CashPay','CardPay','TrnDateTime_Upd')
+    if set(params)!={'p_TrnID','p_CustID','p_TienCoc','p_EmpID','p_Description','p_XML','p_UserUpd','p_TrnDateTime_Upd'}:raise ValueError('Tham số UPDATE full không hợp lệ.')
+    total=Decimal(params['p_TienCoc']);cash=Decimal(str(cash));bank=Decimal(str(bank))
+    if any(not n.is_finite() or n<0 or n>=Decimal('1000000000000000') for n in (total,cash,bank)) or cash+bank!=total:raise ValueError('Tiền cọc không hợp lệ.')
+    if params['p_TrnID']!=expected['TrnID']:raise ValueError('Mã phiếu UPDATE không khớp.')
+    cn=None
+    try:
+        cn=_connect_dich(target,autocommit=False);cur=cn.cursor();cur.execute('SET XACT_ABORT ON')
+        cur.execute("SELECT name FROM sys.triggers WHERE is_disabled=0 AND parent_id IN (OBJECT_ID('TRN_DATCOC'),OBJECT_ID('TRN_DATCOC_DT'))")
+        if cur.fetchone():raise ValueError('Có trigger mới trên phiếu/chi tiết; cần kiểm tra trước khi sửa full.')
+        cur.execute('SELECT '+','.join(keys)+' FROM TRN_DATCOC WITH (UPDLOCK,HOLDLOCK) WHERE TrnID=?',(expected['TrnID'],))
+        rows=cur.fetchall()
+        if len(rows)!=1 or dict(zip(keys,rows[0]))!={k:expected[k] for k in keys}:raise ValueError('Phiếu vừa thay đổi; mở lại trước khi sửa.')
+        h=dict(zip(keys,rows[0]))
+        if h['Status'] not in ('W','R','P','C'):raise ValueError('Phiếu đã hủy; không mở sửa full.')
+        if (h['CashPay'] or h['CardPay']) and total<Decimal(h['TienCoc']):raise ValueError('Chỉ thu bổ sung; giảm tiền đã thu cần thao tác hoàn cọc.')
+        changed=total!=Decimal(h['TienCoc']) or cash!=Decimal(h['CashPay'] or 0) or bank!=Decimal(h['CardPay'] or 0)
+        cur.execute('SELECT TillTxnID FROM T_TILL_TXN WITH (UPDLOCK,HOLDLOCK) WHERE TrnRefID=?',(h['TrnID'],));has_till=bool(cur.fetchall())
+        cur.execute('SELECT TrnID FROM TRN_RT_BUYSELL_DatCoc WITH (UPDLOCK,HOLDLOCK) WHERE DatCocID=?',(h['TrnID'],));linked=bool(cur.fetchall())
+        cur.execute('SELECT TrnID FROM TRN_RT_CHANGE_DatCoc WITH (UPDLOCK,HOLDLOCK) WHERE DatCocID=?',(h['TrnID'],));linked=linked or bool(cur.fetchall())
+        if linked:raise ValueError('Phiếu đã liên kết HĐ PMV; không cập nhật thêm thông tin hoặc tiền cọc.')
+        if h['Status']!='W':cur.execute("UPDATE TRN_DATCOC SET Status='W' WHERE TrnID=?",(h['TrnID'],))
+        sql,values=_proc_sql('TRN_DATCOC_Upd',params);cur.execute(sql,values);rc,sets=_drain(cur)
+        result=next((r for rs in sets for r in rs if 'ErrCode' in r),None)
+        if rc not in (0,None) or not result or result.get('ErrCode')!=0:raise ValueError('PMV chưa xác nhận UPDATE full.')
+        cur.execute('UPDATE TRN_DATCOC SET Status=?,CashPay=?,CardPay=? WHERE TrnID=?',(h['Status'],cash,bank,h['TrnID']))
+        cur.execute('SELECT Status,TienCoc,CashPay,CardPay FROM TRN_DATCOC WHERE TrnID=?',(h['TrnID'],))
+        if tuple(cur.fetchone())!=(h['Status'],total,cash,bank):raise ValueError('Tiền/trạng thái sau UPDATE chưa khớp.')
+        if verify_only:cn.rollback()
+        else:cn.commit()
+        _audit('EXEC','deposit-full',f'[{target}] {h["TrnID"]}: total={total}, cash={cash}, bank={bank}')
+        return rc,sets
+    except Exception as exc:
+        if cn is not None:cn.rollback()
+        _audit('EXEC','deposit-full',f'[{target}] {expected.get("TrnID")}',ok=False,error=exc);raise
+    finally:
+        if cn is not None:cn.close()
+
+
 def _proc_sql(proc, params):
     # pyodbc có thể mô tả một marker mang giá trị None là varchar. SQL Server 2005
     # trên máy KK không cho đổi ngầm varchar -> varbinary(max), dù cùng lời gọi trên
@@ -1215,7 +1486,7 @@ def hist_executemany(sql, seq_rows, *, tag="hist", database=None, timeout=1800, 
         raise
 
 
-def pmv_read_stream(sql, params=(), *, tag, target="kk", chunk=5000, timeout=600):
+def pmv_read_stream(sql, params=(), *, tag, target="kk", chunk=5000, timeout=600, query_timeout=None):
     """Đọc KK theo LÔ (generator) cho backfill kho lịch sử — tránh nạp cả bảng vào RAM.
     Trả lần lượt list[tuple] (dạng thô để executemany). Vẫn CHỈ nhận SELECT như pmv_read."""
     s = sql.strip()
@@ -1224,6 +1495,8 @@ def pmv_read_stream(sql, params=(), *, tag, target="kk", chunk=5000, timeout=600
         raise PmvBlocked("Gateway CHẶN (stream chỉ nhận SELECT)")
     cn = _connect_dich(target, timeout=timeout)
     try:
+        if query_timeout is not None:
+            cn.timeout = query_timeout
         cur = cn.cursor()
         cur.execute(s, params)
         while True:

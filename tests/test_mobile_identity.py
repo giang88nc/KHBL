@@ -29,7 +29,7 @@ class MobileIdentityTests(SimpleTestCase):
         self.assertEqual((flow.customer_name, flow.phone_label), ('Anh Duy', '0357215151'))
 
     def test_created_qr_is_not_paid_tick(self):
-        row = SimpleNamespace(pk=1, source_id='S1', source_bill_code='P1', customer_name='Test',
+        row = SimpleNamespace(pk=1, source_id='S1', source_bill_code='P1', display_bill_code='P1', customer_name='Test',
             phone_label='0357215151', bank_instruction=True, qr_paid=False)
         html = render_to_string('pos/_money_flow_mobile_in.html', {'rows': [row]})
         self.assertNotIn('<span>✓</span>', html)
@@ -45,9 +45,11 @@ class MobileIdentityTests(SimpleTestCase):
 
     def test_pawn_ticket_has_invoice_button(self):
         row=SimpleNamespace(pk=7,source_system='KHCD',service='REDEEM',mobile_group='PAWN',mobile_label='Cầm đồ',
+            display_bill_code='26090097703435',
             source_id='3435',source_bill_code='26090097703435',customer_name='Khách',phone_label='0901234567',
             expected_amount=1000,cash_amount=1000,transfer_amounts=[],time_label='18:00',staff_label='NV',
             customer_change=None,customer_received_exact=False,qr_paid=False)
         html=render_to_string('pos/_money_flow_mobile_in.html',{'rows':[row]})
         self.assertIn('aria-label="HĐ phiếu 26090097703435"',html)
+        self.assertIn('aria-label="QR phiếu 26090097703435"',html)
         self.assertIn('/banle/mobile/invoice/7/',html)

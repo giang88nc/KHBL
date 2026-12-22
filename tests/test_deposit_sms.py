@@ -35,13 +35,13 @@ class DepositSmsTests(TransactionTestCase):
         self.mau = ZaloTemplate.objects.create(oa_account_id=1, template_id='635720', template_name='Thông báo hàng sẵn sàng',
                                                template_tag='TRANSACTION', status='DISABLE', quality='', price_sdt=Decimal('300'),
                                                active=False, last_synced_at=now, created_at=now, updated_at=now)
-        self.rows = [phieu('TRC1', qua_han=-3),                                  # chưa tới hẹn → vẫn báo SẴN SÀNG
+        self.rows = [phieu('TRC1', qua_han=0),                                   # đúng ngày hẹn → thông báo SẴN SÀNG
                      phieu('TRC2', ten='Nguyễn Văn Minh', bill='26-09-05-000012', qua_han=12),
                      phieu('TRC3', phone='12345'), phieu('TRC4', tien_do='delivered'),
                      phieu('TRW5', status='W', qua_han=25), phieu('TRC6', qua_han=35)]
         self.gio = timezone.now() + dt.timedelta(hours=1)
         self.user = SimpleNamespace(pk=7, username='gd')
-        for p in (patch.object(S, 'phieu_coc', side_effect=lambda: list(self.rows)),
+        for p in (patch.object(S, 'phieu_coc', side_effect=lambda **kw: list(self.rows)),
                   patch.object(S, '_gioi_tinh', return_value={}),
                   patch.object(S, 'duoc_ghi', return_value=(True, ''))):
             p.start()
@@ -90,10 +90,11 @@ class DepositSmsTests(TransactionTestCase):
         S.tao(['TRC2'], self.gio, self.user)                                  # nhắc lần 1 hôm nay
         self.assertNotIn('TRC2', self.ds())                                   # ẩn 10 ngày
         tat_ca = {r['trn']: r for r in S.ung_vien({'tt': 'ready', 'tin': ''})}
-        self.assertIn('ẩn tới', tat_ca['TRC2']['ly_do'])
+        self.assertNotIn('TRC2', tat_ca)
+        self.assertIn('ẩn tới', S.xet_lich(self.rows[1],list(ZaloMessage.objects.filter(trn_id='TRC2')))['ly_do'])
         self.lui('TRC2', 11)                                                  # 11 ngày sau, vẫn quá hẹn 12 → đã xử lý nhắc 1
         self.assertNotIn('TRC2', self.ds())
-        self.assertIn('Đã xử lý Nhắc lần 1', {r['trn']: r for r in S.ung_vien({'tt': 'ready', 'tin': ''})}['TRC2']['ly_do'])
+        self.assertIn('Đã xử lý Nhắc lần 1', S.xet_lich(self.rows[1],list(ZaloMessage.objects.filter(trn_id='TRC2')))['ly_do'])
         self.rows[1] = phieu('TRC2', ten='Nguyễn Văn Minh', bill='26-09-05-000012', qua_han=22)
         self.assertEqual(self.ds()['TRC2']['muc'], 'nhac2')                   # quá hẹn 22 → tới nhắc lần 2
         S.tao(['TRC2'], self.gio, self.user)
@@ -137,6 +138,7 @@ class DepositSmsTests(TransactionTestCase):
         m = ZaloMessage.objects.get(trn_id='TRC2')
         from django.contrib.auth import get_user_model
         req = RequestFactory().get('/')
+        req.session={}
         req.user = get_user_model().objects.create_superuser('sms-xem', password='x')
         html = S.xem_view(req, m.pk).content.decode()
         self.assertIn('26********00012', html)
@@ -154,3 +156,82 @@ class DepositSmsTests(TransactionTestCase):
         with self.assertRaises(ValueError):
             S.doc_gio('2020-01-01T10:00')
         self.assertTrue(S.GIO_TU <= S.gio_mac_dinh().hour < S.GIO_DEN)
+
+    def test_filter_exact_levels_and_always_ready(self):
+        for level, expected in [('san_sang',{'TRC1','TRC3'}),('nhac1',{'TRC2'}),('nhac2',{'TRW5'}),('nhac3',{'TRC6'})]:
+            with self.subTest(level=level):
+                self.assertEqual(set(self.ds(muc=level)),expected)
+        self.assertEqual(set(self.ds(tt='delivered',d1='2099-01-01')),{'TRC1','TRC2','TRC3','TRW5','TRC6'})
+        self.assertEqual(set(self.ds(muc='nhac1',q='Minh')),{'TRC2'})
+        self.assertEqual(self.ds(muc='nhac1',q='TRC6'),{})
+        self.assertEqual(set(self.ds(muc='san_sang',q='12345')),{'TRC3'})
+
+    def test_parameters_force_ready_and_normalize_invalid_level(self):
+        req=RequestFactory().get('/',{'tt':'delivered','muc':'not-valid','d1':'2099-01-01'})
+        p=S._tham_so(req)
+        self.assertEqual((p['tt'],p['muc']),('ready',''))
+        self.assertNotIn('d1',p)
+
+    def test_popup_shows_only_three_candidate_filters(self):
+        from django.contrib.auth import get_user_model
+        req=RequestFactory().get('/',{'muc':'nhac2'})
+        req.session={}
+        req.user=get_user_model().objects.create_superuser('sms-filter',password='x')
+        html=S.popup(req).content.decode()
+        form=html.split('id="dcsms-loc"',1)[1].split('</form>',1)[0]
+        self.assertIn('Mức nhắc',form);self.assertIn('name="muc"',form)
+        self.assertNotIn('name="d1"',form);self.assertNotIn('value="delivered"',form)
+        self.assertIn('value="nhac2" selected',form)
+        self.assertIn('TRW5',html);self.assertNotIn('TRC6',html)
+
+    def test_create_rechecks_requested_level(self):
+        them,mo,bo=S.tao(['TRC2'],self.gio,self.user,muc_filter='san_sang')
+        self.assertEqual((them,mo),(0,0));self.assertEqual(len(bo),1)
+        self.assertFalse(ZaloMessage.objects.exists())
+
+    def test_ready_notice_boundaries_and_future_label(self):
+        for days,level in [(-1,''),(0,'san_sang'),(9,'san_sang'),(10,'nhac1'),(19,'nhac1'),(20,'nhac2'),(29,'nhac2'),(30,'nhac3')]:
+            with self.subTest(days=days):
+                self.assertEqual(S.xet_lich(phieu(qua_han=days),[])['muc'],level)
+        self.rows=[phieu('FUTURE',qua_han=-1),phieu('TODAY',qua_han=0),phieu('DAY9',qua_han=9),phieu('DAY10',qua_han=10)]
+        self.assertEqual(set(self.ds(muc='san_sang')),{'TODAY','DAY9'})
+        future=self.ds()['FUTURE']
+        self.assertEqual(future['ly_do'],'Chưa đến ngày hẹn')
+        self.assertTrue(future['chua_hen']);self.assertTrue(future['chon_duoc'])
+        them,mo,bo=S.tao(['FUTURE'],self.gio,self.user)
+        self.assertEqual((them,mo),(1,0));self.assertEqual(bo,[])
+        self.assertEqual(ZaloMessage.objects.get(trn_id='FUTURE').source_status,'san_sang')
+        self.assertEqual(S.tao(['FUTURE'],self.gio,self.user)[:2],(0,0))
+
+    def test_future_receipt_has_light_red_badge_in_all_filter(self):
+        from django.contrib.auth import get_user_model
+        self.rows=[phieu('FUTURE',qua_han=-1)]
+        req=RequestFactory().get('/');req.session={}
+        req.user=get_user_model().objects.create_superuser('sms-future',password='x')
+        html=S.popup(req).content.decode()
+        self.assertIn('dcsms__chua-hen',html)
+        self.assertIn('dcsms__muc--chua-hen',html)
+        self.assertIn('Chưa đến ngày hẹn',html)
+        self.assertNotIn('data-dcsms-o disabled',html)
+
+    def test_suspect_and_already_queued_early_receipts_are_excluded_on_both_paths(self):
+        self.rows = [dict(phieu('REVIEW',qua_han=-3),reminder_blocked=True,review_warning='Đã bán SP1'),
+                     phieu('FUTURE',qua_han=-2)]
+        self.assertEqual(set(self.ds()), {'FUTURE'})
+        self.assertEqual(S.tao(['REVIEW','FUTURE','FUTURE'],self.gio,self.user), (1,0,['REVIEW: Đã bán SP1']))
+        S.phieu_coc.assert_called_with(refresh=True)
+        self.assertEqual(self.ds(), {})
+        self.assertEqual(S.tao(['FUTURE'],self.gio,self.user)[:2], (0,0))
+        self.assertEqual([r['trn'] for r in S.ds_cho({'cq':'0974472163'})], ['FUTURE'])
+
+    def test_candidate_order_type_and_column_before_promise(self):
+        self.rows=[{**phieu('STOCK'), 'items':[{'ProductDesc':'{"SP1":"Nhẫn"}'}]},
+                   {**phieu('ORDER'), 'items':[{'ProductDesc':'{"Khách đặt":"Nhẫn mẫu"}'}]},
+                   {**phieu('WORKSHOP'), 'order_kind_name':'Thợ làm'}]
+        self.assertEqual({k:v['loai'] for k,v in self.ds().items()}, {'STOCK':'Hàng sẵn','ORDER':'Đặt hàng','WORKSHOP':'Thợ làm'})
+        from django.contrib.auth import get_user_model
+        req=RequestFactory().get('/');req.session={}
+        req.user=get_user_model().objects.create_superuser('sms-type',password='x')
+        html=S.popup(req).content.decode()
+        self.assertLess(html.index('<th>LOẠI</th>'),html.index('<th>HẸN</th>'))
+        self.assertIn('Hàng sẵn',html);self.assertIn('Thợ làm',html)

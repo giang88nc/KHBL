@@ -1,0 +1,45 @@
+{% load pos_extras %}
+<article class="mo-box" id="mobile-order-{{ row.pk }}">
+  <div class="mo-line mo-ticket-head">
+    <div class="mo-ticket-labels">
+      <b>{{ row.bill_code }}</b><span aria-hidden="true">|</span>
+      <span class="mo-badge">{% if row.channel == 'online' %}{{ row.social|default:'Online' }}{% else %}Tại tiệm{% endif %}{% if row.customer_hold or row.pickup_confirmed %} · Khách gửi{% endif %}</span>
+    </div>
+    <div class="mo-ticket-actions">
+      {% if tab != 'hold' %}
+      <button type="button" aria-label="Cập nhật {{ row.bill_code }}" title="Cập nhật thông tin phiếu" hx-get="{% url 'pos:mobile_online_update' row.pk %}" hx-target="#modal-root" hx-disabled-elt="this">
+        <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M16 3a2.1 2.1 0 0 1 3 3L10 15l-4 1 1-4 9-9Z"/></svg>
+      </button>
+      {% endif %}
+      {% if tab == 'hold' or row.customer_hold or row.pickup_confirmed %}
+      <button type="button" aria-label="Xác nhận giao hàng {{ row.bill_code }}" {% if row.pickup_confirmed and not can_reverse_pickup %}disabled title="Phiếu đã giao; chỉ tài khoản web hoặc MR GIANG được cập nhật lại"{% else %}title="Xác nhận giao hàng" hx-get="{% url 'pos:mobile_online_pickup' row.pk %}" hx-target="#modal-root" hx-disabled-elt="this"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 8 4v10l-8 4-8-4V7l8-4Zm-8 4 8 4 8-4M12 11v10M8 5l8 4"/><path d="m8 15 2 2 5-5"/></svg>
+      </button>
+      {% endif %}
+      <button type="button" aria-label="Xem {{ row.bill_code }}" title="Xem hóa đơn" hx-get="{% url 'pos:mobile_online_detail' row.pk %}" hx-target="#modal-root" hx-disabled-elt="this">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="mo-customer"><strong>{{ row.customer_name|default:'Khách lẻ' }}</strong><span>{{ row.phone }}</span></div>
+  <div class="mo-line"><span>{{ row.employee_name|default:'—' }} · {{ row.trn_date|date:'d/m/Y' }} {{ row.trn_time }}</span><strong>{{ row.total|tien_tran }}đ</strong></div>
+  <small class="mo-muted">{{ row.address2|default:row.address|default:'Chưa có địa chỉ' }}{% if row.region_name %} · {{ row.region_name }}{% endif %}</small>
+  {% if row.wedding %}
+  <div class="mo-line mo-wedding">
+    <b>♡ Cưới: {{ row.wedding_date|date:'d/m/Y'|default:'Chưa có ngày cưới' }}</b>
+    {% if row.wedding_date %}<span class="mo-badge">{{ row.wedding_photo_status_label }}</span>{% endif %}
+    {% if tab == 'wedding' and row.wedding_photo_action_due %}<button type="button" class="mo-wedding-photo" title="Cập nhật trạng thái xin hình cưới" aria-label="Hình cưới {{ row.bill_code }}" hx-get="{% url 'pos:mobile_online_update' row.pk %}?mode=wedding-photo" hx-target="#modal-root" hx-disabled-elt="this"><svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h4l2-3h6l2 3h4v14H3Z"/><circle cx="12" cy="13" r="4"/></svg>Hình cưới</button>{% endif %}
+    {% if row.wedding_note %}<span class="mo-wedding-note">{{ row.wedding_note }}</span>{% endif %}
+  </div>
+  {% endif %}
+  {% if tab == 'hold' or row.customer_hold or row.pickup_confirmed %}
+  <div class="mo-hold-age{% if row.pickup_confirmed %} mo-age-delivered{% endif %}" data-hold-date="{{ row.trn_date|date:'Y-m-d' }}" {% if row.pickup_confirmed_at %}data-hold-until="{{ row.pickup_confirmed_at|date:'Y-m-d' }}"{% endif %}>
+    <div class="mo-hold-date-line">
+      <span>Ngày gửi: {{ row.trn_date|date:'d/m/Y' }} · <b data-hold-days></b>{% if row.pickup_confirmed %}<span> | Đã giao · {{ row.pickup_confirmed_by|default:'—' }} - {{ row.pickup_confirmed_at|date:'d/m/Y H:i'|default:'—' }}</span>{% endif %}</span>
+      {% if row.has_pickup_image %}<button type="button" class="mo-hold-image" aria-label="Xem ảnh giao nhận {{ row.bill_code }}" title="Ảnh giao nhận" hx-get="{% url 'pos:mobile_online_pickup_image_popup' row.pk %}" hx-target="#modal-root" hx-disabled-elt="this">🖼️</button>{% endif %}
+    </div>
+    {% if row.pickup_confirmed and row.pickup_reason %}<p>{{ row.pickup_reason }}</p>{% endif %}
+    {% if row.customer_hold_note %}<p>{{ row.customer_hold_note }}</p>{% endif %}
+  </div>
+  {% endif %}
+</article>

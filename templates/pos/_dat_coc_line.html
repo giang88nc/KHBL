@@ -1,13 +1,32 @@
-<div class="dc-line dc-row-sp">
-{{ item.Mode }}{{ item.TotalWeight }}{{ item.DisplayUnits }}{{ item.DiamondWeight }}{{ item.SL }}{{ item.Notes }}<span hidden>{{ item.DELETE }}</span>
+<div class="dc-line dc-row-sp {% if item.Mode.value == "stock" %}is-stock{% endif %}">
 <div class="dc-row-grid">
-<label class="dc-row-code">Mã SP{{ item.ProductCode }}{{ item.ProductCode.errors }}</label>
-<label class="dc-row-name">Tên SP <b class="dc-required">*</b> <small data-dc-quantity></small>{{ item.ProductDesc }}{{ item.ProductDesc.errors }}</label>
-<label>Loại <b class="dc-required">*</b>{{ item.GoldCode }}{{ item.GoldCode.errors }}</label>
-<label>TL vàng <b class="dc-required">*</b> <span data-dc-unit>chỉ</span>{{ item.GoldWeight }}{{ item.GoldWeight.errors }}</label>
-<label>Size{{ item.Size }}{{ item.Size.errors }}</label>
-<label class="dc-row-task">Công (₫){{ item.TaskPrice }}{{ item.TaskPrice.errors }}</label>
-<div class="dc-row-subtotal"><span>Tạm tính (₫)</span><output data-dc-row-total>—</output></div>
+{% if empty_finished %}<button type="button" class="dc-ready-toggle" hidden aria-controls="{{ item.prefix }}-finished" title="Thêm mã thành phẩm">＋ Hàng sẵn sàng</button>{% endif %}
+<fieldset class="dc-protected-fields" data-dc-protected {% if edit_locked %}disabled{% endif %}>
+{{ item.Mode }}{{ item.TotalWeight }}{{ item.DisplayUnits }}{{ item.DiamondWeight }}{{ item.SL }}{{ item.Notes }}<span hidden>{{ item.DELETE }}</span>
+<div class="dc-row-code"><div class="dc-code-tools">
+  <label><span class="dc-col-caption">Mã SP</span>{{ item.ProductCode }}</label>
+  {% if empty_sample %}<button type="button" class="dc-sample-toggle" aria-controls="{{ item.SampleCode.auto_id }}-row" title="Thêm dòng hàng mẫu">Hàng mẫu</button>{% endif %}
+</div>{{ item.ProductCode.errors }}</div>
+<label class="dc-row-name"><span class="dc-col-caption">Tên SP *</span> <small data-dc-quantity hidden></small>{{ item.ProductDesc }}{{ item.ProductDesc.errors }}</label>
+<label><span class="dc-col-caption">Loại *</span>{{ item.GoldCode }}{{ item.GoldCode.errors }}</label>
+<label><span class="dc-col-caption">TL vàng *</span> <span data-dc-unit hidden>chỉ</span>{{ item.GoldWeight }}{{ item.GoldWeight.errors }}</label>
+<label><span class="dc-col-caption">Size</span>{{ item.Size }}{{ item.Size.errors }}</label>
+<label class="dc-row-task"><span class="dc-col-caption">Công (₫)</span>{{ item.TaskPrice }}{{ item.TaskPrice.errors }}</label>
+<div class="dc-row-subtotal"><span class="dc-col-caption">Tạm tính (₫)</span><output data-dc-row-total>—</output></div>
 <button type="button" class="dc-row-remove" data-dc-remove-line aria-label="Bỏ món khỏi phiếu" title="Bỏ món">×</button>
-</div><div class="dc-stock-results" aria-live="polite"></div>{{ item.non_field_errors }}{{ item.TotalWeight.errors }}{{ item.Mode.errors }}
+</fieldset>
+</div>
+<fieldset class="dc-protected-fields" data-dc-protected {% if edit_locked %}disabled{% endif %}>
+<div class="dc-samples" id="{{ item.SampleCode.auto_id }}-row" data-prefix="{{ item.prefix }}">
+{% for sample in item.samples %}{% include 'pos/_dat_coc_sample.html' with prefix=item.prefix %}{% endfor %}
+</div>
+</fieldset>
+{% if empty_finished %}
+<fieldset class="dc-finished" id="{{ item.prefix }}-finished" data-index="{{ item.prefix|cut:'items-' }}" hidden disabled>
+<input type="hidden" name="finish-{{ item.prefix|cut:'items-' }}-present" value="1">
+{% for product in item.finished_rows %}{% include 'pos/_dat_coc_finished.html' with idx=item.prefix|cut:'items-' %}{% endfor %}
+</fieldset>
+{% endif %}
+{% if not item.samples %}{{ item.SampleCode.errors }}{% endif %}
+<div class="dc-stock-results" aria-live="polite"></div>{{ item.non_field_errors }}{{ item.TotalWeight.errors }}{{ item.Mode.errors }}
 </div>

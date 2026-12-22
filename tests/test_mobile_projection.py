@@ -15,7 +15,7 @@ class MobileProjectionTests(TestCase):
         self.now=timezone.localtime().replace(tzinfo=None)
         self.flow=MoneyFlow.objects.create(source_system='KHBL',source_type='gold_bill_retail',
             source_id='TRN1',source_bill_code='B1',direction='IN',service='RETAIL',
-            business_date=self.now.date(),expected_amount=100,source_snapshot={'existing':True})
+            business_date=self.now.date(),expected_amount=100,cash_amount=100,source_snapshot={'existing':True})
 
     def _bill(self, **kw):
         from apps.pos.models import GoldBill
@@ -43,7 +43,7 @@ class MobileProjectionTests(TestCase):
     @patch('apps.pos.mobile_projection.gateway.pmv_read')
     def test_enrich_phone_and_change_from_kk(self, read):
         from apps.pos.mobile_projection import enrich_from_kk, tender_of
-        self._bill()
+        self._bill(tong=100, tien_mat=100)
         with patch('apps.pos.mobile_projection.gateway.pmv_read',side_effect=AssertionError('no KK')):
             refresh()
         read.return_value=[dict(TrnID='TRN1',BillCode='B1',CustID='C1',CustName='Customer',
@@ -57,6 +57,12 @@ class MobileProjectionTests(TestCase):
         # 23/09/2026: 2 số này còn ghi THẲNG vào cột money_flow để bảng khác khỏi bóc JSON
         self.assertEqual((self.flow.cus_cash,self.flow.cus_change),(120,20))
         self.assertEqual(enrich_from_kk(),0)                   # đã có → không ghi lại
+        # Sau khi phân bổ thay đổi, không dùng xác nhận tiền mặt cũ.
+        self.flow.cash_amount, self.flow.bank_amount = 80, 20
+        self.assertEqual(tender_of(self.flow), (None, False))
+        self.flow.cash_amount, self.flow.bank_amount = 100, 0
+        self.flow.cus_cash = 119
+        self.assertEqual(tender_of(self.flow), (20, False))
 
     @patch('apps.pos.mobile_projection.gateway.pmv_read',side_effect=AssertionError('project_now không được gọi KK'))
     def test_project_now_creates_flow_immediately_without_kk(self, read):
@@ -79,6 +85,7 @@ class MobileProjectionTests(TestCase):
         with patch('apps.pos.money_flow_views.render',side_effect=lambda request,tpl,ctx:ctx), CaptureQueriesContext(connection) as queries:
             result=mobile_in(req)
         self.assertEqual([r.pk for r in result['rows']],[self.flow.pk])
+        self.assertEqual(result['rows'][0].display_bill_code, self.flow.source_bill_code)
         self.assertFalse(any('FROM "gold_bill"' in q['sql'] or 'khj_cd.' in q['sql'] for q in queries))
         req.session['mobile_employee']['employee_pmv']='OTHER'
         with patch('apps.pos.money_flow_views.render',side_effect=lambda request,tpl,ctx:ctx):

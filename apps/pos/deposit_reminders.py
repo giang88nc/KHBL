@@ -33,7 +33,7 @@ def suggestions(rows, target, day, query=''):
             sent.setdefault(message.trn_id, []).append(timezone.localtime(message.sent_at).date())
     result = []
     for source in rows:
-        if not source['active']: continue
+        if not source['active'] or source.get('reminder_blocked'): continue
         row = dict(source); pk = row['TrnID']; promise = row.get('promise_date')
         external_day, external_count = zalo_entry(row.get('Description'))
         dates = sent.get(pk, [])
@@ -67,11 +67,15 @@ def record_sent(message, current):
 
 
 def sync_descriptions(target):
+    from .deposit_application import assert_unlinked, LockedDeposit
+    from apps.pmv.client import PmvClient
     from apps.pmv.gateway import pmv_deposit_zalo
     from django.core.cache import cache
-    done={token.removeprefix('zalo-sync:') for token in DepositEvent.objects.filter(target=target,action='reminder_synced').values_list('token',flat=True)}
+    done={token.removeprefix('zalo-sync:') for token in DepositEvent.objects.filter(
+        target=target,action__in=['reminder_synced','reminder_skipped']).values_list('token',flat=True)}
     events=DepositEvent.objects.filter(target=target,action='reminder_zalo').exclude(token__in=done).order_by('id')
     attempts=0
+    c=PmvClient(target,tag='datcoc-reminder-sync')
     for event in events.iterator(chunk_size=100):
         retry_key=f'datcoc:zalo-retry:{target}:{event.pk}'
         if cache.get(retry_key): continue
@@ -80,6 +84,13 @@ def sync_descriptions(target):
         try:
             # A newer confirmed reminder supersedes this compact marker; full log remains.
             if not DepositEvent.objects.filter(target=target,trn_id=event.trn_id,action='reminder_zalo',id__gt=event.pk).exists():
+                try:
+                    assert_unlinked(c,event.trn_id)
+                except LockedDeposit as exc:
+                    DepositEvent.objects.get_or_create(token='zalo-sync:'+event.token,defaults={
+                        'target':target,'trn_id':event.trn_id,'action':'reminder_skipped','username':'scheduler',
+                        'note':str(exc),'data':event.data})
+                    continue
                 pmv_deposit_zalo(event.trn_id,event.data['day'],event.data['number'],target=target)
             DepositEvent.objects.get_or_create(token='zalo-sync:'+event.token,defaults={
                 'target':target,'trn_id':event.trn_id,'action':'reminder_synced','username':'scheduler','data':event.data})

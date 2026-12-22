@@ -8,7 +8,7 @@ from decimal import Decimal
 from django.core import signing
 from django.contrib.auth import get_user_model
 from django.db import transaction, connection, IntegrityError
-from django.db.models import Sum
+from django.db.models import Count, Q, Sum
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
@@ -110,7 +110,11 @@ def detail(request,pk):
 def reconcile(pk):
     from .money_in import codes
     qr=Payment.objects.select_for_update().get(pk=pk,origin='standalone',flow__isnull=True,method='BANK')
-    received=qr.standalone_receipts.aggregate(n=Sum('amount'))['n'] or Decimal(0)
+    totals=qr.standalone_receipts.filter(direction='IN').aggregate(
+        received=Sum('amount', filter=Q(status='applied')), pending=Count('pk', filter=Q(status='pending')))
+    received=totals['received'] or Decimal(0)
+    if totals['pending']:
+        return {'status':'pending','received':str(received),'message':'Đang đồng bộ chứng từ. Không chuyển lại tiền.'}
     if qr.status=='success':return {'status':'success','received':str(received)}
     if qr.status!='ready':return {'status':'review','message':'QR không còn sẵn sàng.'}
     start=timezone.localtime(qr.created_at).replace(tzinfo=None)
@@ -123,7 +127,7 @@ def reconcile(pk):
         # regex dùng chung (22/09/2026): dạng MỚI KHBL+10 số; dạng cũ chỉ còn để QR đã phát (cửa sổ 3 giờ) vẫn đối soát được
         from .ma_chung_tu_ck import QR_MOI, QR_DOC_LAP
         refs=set(QR_MOI.findall(description))|set(QR_DOC_LAP.findall(description))
-        if refs!={qr.transfer_content} or codes(description):continue
+        if refs!={qr.transfer_content} or codes(description,start.date()):continue
         if str(row['direction']).lower()!='in' or str(row['bank_number'])!=qr.bank_account:continue
         if not P.same_bank(row['bank_name'],qr.bank_code):continue
         stamp=dt.datetime.fromisoformat(str(row['transaction_time']))

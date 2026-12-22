@@ -79,10 +79,12 @@ def clear(request, giu_nv=True):
     save(request, g)
 
 
-def dong(gold, desc, unit, tong_tl, tl_hot, gia, kieu, tien, trn_id="", bill_code="", upd=""):
+def dong(gold, desc, unit, tong_tl, tl_hot, gia, kieu, tien, trn_id="", bill_code="", upd="", dirty=0):
     tong_tl, tl_hot = M.dec(tong_tl), M.dec(tl_hot)
+    if tl_hot < 0 or M.dec(dirty) < 0 or tong_tl <= tl_hot + M.dec(dirty):
+        raise ValueError('Trọng lượng vàng sau trừ hột/dơ phải lớn hơn 0.')
     return {"gold": gold, "desc": desc or gold, "unit": (unit or "L").upper(), "tong_tl": _chuoi(tong_tl),
-            "tl_hot": _chuoi(tl_hot), "tl_vang": _chuoi(tong_tl - tl_hot), "gia": _chuoi(M.dec(gia)),
+            "tl_hot": _chuoi(tl_hot), "dirty": _chuoi(M.dec(dirty)), "tl_vang": _chuoi(tong_tl - tl_hot - M.dec(dirty)), "gia": _chuoi(M.dec(gia)),
             "kieu": "ban" if kieu == "ban" else "thau", "tien": _chuoi(M.dec(tien)),
             "trn_id": trn_id or "", "bill_code": bill_code or "", "upd": _chuoi(upd)}
 
@@ -174,8 +176,8 @@ def nap(request, rows, nhom=None, emp=""):
     for r in rows:
         tien = M.dec(r.get("TotalAmount")) - M.dec(r.get("AddMoney"))
         g["lines"].append(dong(r.get("GoldCode"), r.get("GoldDesc"), r.get("WeightUnit"),
-                               M.dec(r.get("GoldWeight")) + M.dec(r.get("DiamondWeight")), r.get("DiamondWeight"),
-                               r.get("BuyRate"), "thau", tien, r["TrnID"], r.get("BillCode") or "", r.get("TrnDateTime_Upd")))
+                               M.dec(r.get("GoldWeight")) + M.dec(r.get("DiamondWeight")) + M.dec(r.get("Dirty")), r.get("DiamondWeight"),
+                               r.get("BuyRate"), "thau", tien, r["TrnID"], r.get("BillCode") or "", r.get("TrnDateTime_Upd"), dirty=r.get("Dirty")))
     if nhom is not None:
         g["nhom_id"] = str(nhom.pk)
         g["pay_method"] = nhom.pay_method or g["pay_method"]

@@ -1,15 +1,56 @@
 """Webhook SePay V2 (22/09/2026): xác thực 2 kiểu · UPSERT chống trùng theo id SePay · tách mã ngay · giữ nghĩa cột V1."""
+import datetime as dt
 import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
 from django.db import connection
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+
+from apps.pos import ma_chung_tu_ck as MC, sepay_v2
 
 URL = '/banle/webhook/sepay2/'
 MAU = {'id': 9123456, 'gateway': 'ACB', 'transactionDate': '2026-09-21 08:52:36', 'accountNumber': '666141168',
        'content': 'MBVCB.16156663777.6264BFTV.260921000025 085236 NGUYEN A', 'transferType': 'in',
        'transferAmount': 4790000, 'accumulated': 123456789, 'referenceCode': 'FT26264X'}
+
+
+class NhanSepayTests(SimpleTestCase):
+    def test_den_muon_lay_ngay_giao_dich_va_khop_ma_chung_tu(self):
+        with patch('django.utils.timezone.localdate', return_value=dt.date(2026, 10, 1)):
+            for ma, loai in [('260921000025', MC.HD), ('26090178206824', MC.CAM_DO), ('KHBL1790054215', MC.QR)]:
+                with self.subTest(ma=ma):
+                    row = sepay_v2.dong_tu_sepay(dict(MAU, transactionDate='2026-09-21T08:52:36', content='CK ' + ma))
+                    self.assertEqual(row['transaction_time'], MAU['transactionDate'])
+                    self.assertEqual((row['match_status'], row['match_message']), ('matched', MC.TEN[loai]))
+                    self.assertEqual(MC.ket_qua(row), (ma, loai))
+                    self.assertEqual((row['bill_code_raw'], row['bill_code_norm'], row['full_code']), ('', '', ''))
+
+    def test_khong_gan_ma_trung_ngay_nhan_nhung_khac_ngay_giao_dich(self):
+        with patch('django.utils.timezone.localdate', return_value=dt.date(2026, 9, 22)):
+            row = sepay_v2.dong_tu_sepay(dict(MAU, content='CK 260922000025'))
+            self.assertEqual(row['match_status'], 'unmatched')
+            self.assertEqual(MC.ket_qua(row), (None, ''))
+            row = sepay_v2.dong_tu_sepay(dict(MAU, content='260921000025 va 260921000026'))
+            self.assertEqual((row['match_status'], row['match_message']), ('unmatched', 'Nhiều mã chứng từ — kiểm tra tay'))
+            self.assertEqual(MC.ket_qua(row), (None, 'NHIEU'))
+
+    def test_khong_doan_ngay_khi_thieu_hoac_sai_gio_giao_dich(self):
+        with patch('django.utils.timezone.localdate', return_value=dt.date(2026, 9, 21)):
+            for gio in (None, '2026-09-31 08:52:36', '2026-09-21'):
+                with self.subTest(gio=gio):
+                    row = sepay_v2.dong_tu_sepay(dict(MAU, content='CK 260921000025', transactionDate=gio))
+                    self.assertIsNone(row['transaction_time'])
+                    self.assertEqual(row['match_status'], 'unmatched')
+                    self.assertEqual(MC.ket_qua(row), (None, ''))
+
+    def test_giu_nguyen_ma_v1_va_chieu_tien(self):
+        row = sepay_v2.dong_tu_sepay(dict(MAU, transactionDate=None))
+        self.assertEqual((row['match_status'], row['match_message'], row['full_code']),
+                         ('matched', 'Done!', '260921000025085236'))
+        for huong, status in [('out', 'ignored'), (None, 'unmatched')]:
+            row = sepay_v2.dong_tu_sepay(dict(MAU, transferType=huong, content='CK 260921000025'))
+            self.assertEqual((row['direction'], row['match_status']), (huong or 'unknown', status))
 
 
 @override_settings(KHBL_GAN_MA_TOKEN='noi-bo', SEPAY_API_KEY='khoa-sepay')
@@ -94,6 +135,21 @@ class DoiSoatNgayKhiNhanTienRaTests(SepayV2Tests):
     def test_tien_vao_va_khong_ro_chieu_khong_goi(self):
         self.goi(HTTP_X_KHBL_TOKEN='noi-bo')
         self.goi(dict(MAU, id=502, transferType=None), HTTP_X_KHBL_TOKEN='noi-bo')
+        self.assertEqual(self.goi_doi_soat, [])
+
+    def test_webhook_in_den_muon_gui_lai_van_mot_dong_dung_ngay_chua_doi_soat(self):
+        data = dict(MAU, id=503, transactionDate='2026-09-21 23:59:58', content='CK 260921000025')
+        nhan_luc = dt.datetime.fromisoformat('2026-09-22T00:00:03+07:00')
+        with patch('django.utils.timezone.localtime', return_value=nhan_luc):
+            first = self.goi(data, HTTP_AUTHORIZATION='Apikey khoa-sepay')
+            self.assertEqual(first.status_code, 200)
+            rows = self.dong()
+            self.assertEqual(rows, [('503', '', '', '', 'matched', data['transactionDate'], '260921000025', 'HD', 0)])
+            repeat = self.goi(data, HTTP_AUTHORIZATION='Apikey khoa-sepay')
+            self.assertEqual(repeat.status_code, 200)
+            self.assertEqual((first.json()['message'], repeat.json()['message']), ('Webhook saved', 'Duplicate webhook'))
+            self.assertEqual(repeat.json()['id'], first.json()['id'])
+            self.assertEqual(self.dong(), rows)
         self.assertEqual(self.goi_doi_soat, [])
 
 

@@ -3,6 +3,8 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models.fields.json import KT
+from django.utils import timezone
 
 
 class MobileEmployeeIdentity(models.Model):
@@ -219,6 +221,7 @@ class GoldBill(models.Model):
     delivered_at = models.DateTimeField(null=True, blank=True)
     quote_status = models.CharField(max_length=12, default='estimate')
     quote_amount = models.DecimalField(max_digits=18, decimal_places=3, null=True, blank=True)
+    requirements_html = models.TextField(blank=True, default="", db_default="")
     quote_terms = models.CharField(max_length=1000, blank=True)
     pricing = models.JSONField(default=dict)
     payment_plan = models.JSONField(default=dict)
@@ -301,6 +304,15 @@ class ThauNhom(models.Model):
     nghiep_vu = models.CharField("Nghiệp vụ", max_length=10, choices=NGHIEP_VU, default=THAU, db_default=THAU,
                                  db_index=True)
     trn_ids = models.JSONField("Các TrnID TRN_RT_BUYGOLD", default=list)
+    # MySQL tự lập khóa từ JSON, kể cả khi ứng dụng cũ vẫn đang ghi.
+    # Nhóm nhiều mã để NULL để vẫn tìm được mọi mã theo JSON gốc.
+    doi_trn_id = models.GeneratedField(
+        expression=models.Case(
+            models.When(nghiep_vu="doi", trn_ids__1__isnull=True, then=KT("trn_ids__0")),
+            output_field=models.CharField(max_length=64),
+        ),
+        output_field=models.CharField(max_length=64), db_persist=False, null=True,
+    )
     bill_codes = models.JSONField("Số phiếu KK", default=list)
     kieu = models.JSONField("Kiểu giá từng dòng (thau/ban)", default=list)
     cust_id = models.CharField(max_length=15, blank=True, default="")
@@ -327,6 +339,9 @@ class ThauNhom(models.Model):
 
     class Meta:
         db_table = "thau_nhom"
+        indexes = [
+            models.Index(fields=["nghiep_vu", "doi_trn_id", "id"], name="thau_doi_trn_latest"),
+        ]
         ordering = ["-id"]
         verbose_name = "Nhóm phiếu thâu"
         verbose_name_plural = "Nhóm phiếu thâu"
@@ -387,6 +402,7 @@ class MoneyFlow(models.Model):
         indexes = [
             models.Index(fields=["direction", "business_date"], name="money_flow_dir_day"),
             models.Index(fields=["service", "business_date"], name="money_flow_svc_day"),
+            models.Index(fields=["source_system", "source_id"], name="money_flow_system_id"),
         ]
 
 
@@ -408,6 +424,7 @@ class MoneyFlowPayment(models.Model):
     standalone_reference = models.CharField(max_length=16, unique=True, null=True, blank=True)
     note = models.CharField(max_length=500, blank=True, default='')
     received_before = models.DecimalField(max_digits=18, decimal_places=3, default=0)
+    received_account_before = models.DecimalField(max_digits=18, decimal_places=3, null=True, blank=True)
     qr_key = models.CharField(max_length=64, unique=True, null=True, blank=True)
     active_key = models.CharField(max_length=80, unique=True, null=True, blank=True)
     method = models.CharField(max_length=8, choices=METHODS)
@@ -465,7 +482,7 @@ class MoneyFlowSourceWrite(models.Model):
         db_table = 'money_flow_source_write'
 
 
-from .deposit_models import (DepositEvent, DepositStockHold, DepositMoneyOperation,
+from .deposit_models import (DepositStockCheck, DepositUpdateSync, DepositEvent, DepositStockHold, DepositMoneyOperation,
                              DepositMessageTemplate, DepositMessage)  # noqa: E402,F401
 from .customer_sync_models import CustomerSyncReceipt  # noqa: E402,F401
 from .customer_bridge_models import CustomerBridgeReceipt  # noqa: E402,F401
@@ -502,5 +519,177 @@ class DocumentContactWrite(models.Model):
     class Meta:
         db_table = 'document_contact_writes'
         indexes = [models.Index(fields=['source_type','source_id','status'],name='contact_write_source_idx')]
+
+
+class MobileOrderMetadata(models.Model):
+    items_sync_pending = models.BooleanField(default=False, db_index=True)
+    """Local searchable projection and operational annotations for mobile retail orders."""
+    trn_id = models.CharField(max_length=64, primary_key=True)
+    bill_code = models.CharField(max_length=40, db_index=True)
+    trn_date = models.DateField(db_index=True)
+    trn_time = models.CharField(max_length=8, blank=True, default='')
+    customer_id = models.CharField(max_length=55, blank=True, default='')
+    customer_name = models.CharField(max_length=255, blank=True, default='')
+    phone = models.CharField(max_length=30, blank=True, default='')
+    address = models.CharField(max_length=500, blank=True, default='')
+    address2 = models.CharField(max_length=500, blank=True, default='')
+    region_name = models.CharField(max_length=80, blank=True, default='', db_index=True)
+    province_name = models.CharField(max_length=120, blank=True, default='')
+    district_name = models.CharField(max_length=120, blank=True, default='')
+    ward_name = models.CharField(max_length=120, blank=True, default='')
+    area_verified = models.BooleanField(default=False)
+    employee_id = models.CharField(max_length=55, blank=True, default='')
+    employee_name = models.CharField(max_length=255, blank=True, default='')
+    total = models.DecimalField(max_digits=18, decimal_places=3, default=0)
+    channel = models.CharField(max_length=12, default='store', db_index=True)
+    social = models.CharField(max_length=20, blank=True, default='')
+    customer_hold = models.BooleanField(default=False, db_index=True)
+    customer_hold_note = models.CharField(max_length=1000, blank=True, default='')
+    pickup_confirmed = models.BooleanField(default=False, db_index=True)
+    pickup_reason = models.CharField(max_length=500, blank=True, default='')
+    pickup_image = models.BinaryField(null=True, blank=True)
+    pickup_method = models.CharField(max_length=16, default='store')
+    pickup_fee_payer = models.CharField(max_length=12, default='shop')
+    pickup_fee_shop = models.DecimalField(max_digits=18, decimal_places=0, default=0)
+    pickup_fee_customer = models.DecimalField(max_digits=18, decimal_places=0, default=0)
+    pickup_fee_total = models.DecimalField(max_digits=18, decimal_places=0, default=0)
+    pickup_receiver_name = models.CharField(max_length=255, blank=True, default='')
+    pickup_receiver_phone = models.CharField(max_length=30, blank=True, default='')
+    pickup_receiver_address = models.CharField(max_length=500, blank=True, default='')
+    pickup_employee_id = models.CharField(max_length=64, blank=True, default='')
+    pickup_employee_name = models.CharField(max_length=255, blank=True, default='')
+    pickup_confirmed_by = models.CharField(max_length=150, blank=True, default='')
+    pickup_confirmed_at = models.DateTimeField(null=True, blank=True)
+    wedding = models.BooleanField(default=False, db_index=True)
+    wedding_date = models.DateField(null=True, blank=True, db_index=True)
+    wedding_note = models.CharField(max_length=2000, blank=True, default='')
+    wedding_photo_requested = models.BooleanField(null=True, blank=True, db_index=True)
+    wedding_photo_reason = models.CharField(max_length=500, blank=True, default='')
+    source_status = models.CharField(max_length=20, blank=True, default='')
+    source_deleted = models.BooleanField(default=False)
+    updated_by = models.CharField(max_length=150, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def wedding_photo_action_due(self):
+        return (self.wedding and self.wedding_date is not None
+                and self.wedding_date < timezone.localdate()
+                and self.wedding_photo_requested is False)
+
+    @property
+    def wedding_photo_status_label(self):
+        if self.wedding_photo_requested is True:
+            return 'Đã xin hình'
+        if self.wedding_photo_requested is False:
+            return 'Chưa xin hình'
+        return 'Chưa xác nhận hình'
+
+    class Meta:
+        db_table = 'mobile_order_metadata'
+        indexes = [
+            models.Index(fields=['channel','trn_date'], name='mo_channel_day'),
+            models.Index(fields=['wedding','wedding_date'], name='mo_wedding_day'),
+            models.Index(fields=['customer_hold','trn_date'], name='mo_hold_day'),
+            models.Index(fields=['province_name','district_name'], name='mo_area_province_district'),
+        ]
+
+
+class MobileOrderItem(models.Model):
+    """One sold line from a tracked bill, snapshotted for MySQL-only reporting."""
+    order = models.ForeignKey(MobileOrderMetadata, db_column='trn_id', to_field='trn_id',
+                              related_name='items', on_delete=models.CASCADE)
+    line_no = models.PositiveIntegerField()
+    bill_code = models.CharField(max_length=40, db_index=True)
+    product_id = models.CharField(max_length=55, blank=True, default='')
+    product_code = models.CharField(max_length=100, blank=True, default='')
+    product_name = models.CharField(max_length=500, blank=True, default='')
+    gold_code = models.CharField(max_length=20, blank=True, default='')
+    gold_name = models.CharField(max_length=255, blank=True, default='')
+    section_id = models.CharField(max_length=55, blank=True, default='')
+    section_name = models.CharField(max_length=500, blank=True, default='')
+    group_id = models.CharField(max_length=55, blank=True, default='')
+    group_name = models.CharField(max_length=300, blank=True, default='')
+    price_unit = models.CharField(max_length=3, blank=True, default='L')
+    quantity = models.DecimalField(max_digits=12, decimal_places=0, default=0)
+    total_weight_ly = models.DecimalField(max_digits=19, decimal_places=8, default=0)
+    gold_real_ly = models.DecimalField(max_digits=19, decimal_places=8, default=0)
+    diamond_weight_ly = models.DecimalField(max_digits=19, decimal_places=8, default=0)
+    sell_amount = models.DecimalField(max_digits=18, decimal_places=3, default=0)
+    synced_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'mobile_order_items'
+        constraints = [models.UniqueConstraint(fields=['order','line_no'], name='mo_item_order_line_uniq')]
+        indexes = [
+            models.Index(fields=['bill_code','gold_code'], name='mo_item_bill_gold'),
+            models.Index(fields=['section_id','gold_code'], name='mo_item_section_gold'),
+            models.Index(fields=['group_id','gold_code'], name='mo_item_group_gold'),
+        ]
+class MobileCameraPhoto(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner_key = models.CharField(max_length=80, db_index=True)
+    employee_id = models.PositiveBigIntegerField(null=True, blank=True)
+    employee_name = models.CharField(max_length=150)
+    filename = models.CharField(max_length=200)
+    jpeg = models.BinaryField()
+    thumbnail = models.BinaryField()
+    byte_size = models.PositiveIntegerField()
+    qr_state = models.CharField(max_length=20, default='not_detected')
+    # Legacy column name: RAW of one decoded QR/barcode/2D code (11/10/2026).
+    qr_text = models.CharField(max_length=8192, blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = 'mobile_camera_photos'
+        indexes = [models.Index(fields=['owner_key', 'expires_at'], name='mc_photo_owner_exp')]
+
+
+class DayCloseInventory(models.Model):
+    business_date = models.DateField()
+    target = models.CharField(max_length=10)
+    actual = models.JSONField(default=dict)
+    book_snapshot = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=0)
+    updated_by = models.CharField(max_length=150, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'day_close_inventory'
+        constraints = [models.UniqueConstraint(fields=['business_date', 'target'], name='day_close_date_target')]
+
+
 from .check_bill_models import CheckBill  # noqa: E402,F401  CHECK BILL V2 (21/09/2026)
 from .check_gold_models import GoldCheckEntry, GoldCheckMoc  # noqa: E402,F401  CHECK GOLD V4 (23/09/2026)
+from .check_stock_models import StockCount, StockCountLine, StockCountEvent  # noqa: E402,F401
+
+from .price_fixing_models import GoldReferenceSample, GoldReferenceFixing, GoldReferenceDay, GoldActualCoefficientDay, GoldReferenceHourlyFixing  # noqa: E402,F401
+
+
+class CustomerSearch(models.Model):
+    """Chỉ mục ứng viên KK. Không dùng làm hồ sơ khách hoặc nguồn ghi phiếu."""
+    cust_id = models.CharField(max_length=15, primary_key=True)
+    phone = models.CharField(max_length=10, null=True, db_index=True)
+    phone2 = models.CharField(max_length=10, null=True, db_index=True)
+    phone3 = models.CharField(max_length=10, null=True, db_index=True)
+    # Sáu cột LIKE gốc, phân cách để không khớp nhầm hai trường liền nhau.
+    terms = models.TextField()
+    last_trading_date = models.DateTimeField(null=True)
+    position = models.PositiveIntegerField()
+    fingerprint = models.BinaryField(max_length=16)
+
+    class Meta:
+        db_table = "customer_search"
+        indexes = [models.Index(fields=["-last_trading_date", "position"], name="cust_search_order")]
+
+
+class CustomerSearchState(models.Model):
+    source = models.CharField(max_length=12, primary_key=True)
+    marker = models.CharField(max_length=64)
+    row_count = models.PositiveIntegerField()
+    synced_at = models.DateTimeField()
+    checked_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "customer_search_state"

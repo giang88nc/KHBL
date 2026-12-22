@@ -1,0 +1,52 @@
+{
+  "at": "2026-10-18T15:58:07.420488+07:00",
+  "day": "2026-10-17",
+  "updated": 2,
+  "before": [
+    {
+      "id": 33936,
+      "ma_chung_tu": null,
+      "loai_chung_tu": "",
+      "nhan_dien_luc": "2026-10-17 18:54:31",
+      "trans_amount": "1800000.00",
+      "is_check": 1
+    },
+    {
+      "id": 33985,
+      "ma_chung_tu": null,
+      "loai_chung_tu": "",
+      "nhan_dien_luc": "2026-10-17 20:06:32",
+      "trans_amount": "500000.00",
+      "is_check": 1
+    }
+  ],
+  "after": [
+    {
+      "id": 33936,
+      "ma_chung_tu": "261017000266",
+      "loai_chung_tu": "HD",
+      "nhan_dien_luc": "2026-10-18 15:58:07",
+      "trans_amount": "1800000.00",
+      "is_check": 1
+    },
+    {
+      "id": 33985,
+      "ma_chung_tu": "261017000327",
+      "loai_chung_tu": "HD",
+      "nhan_dien_luc": "2026-10-18 15:58:07",
+      "trans_amount": "500000.00",
+      "is_check": 1
+    }
+  ],
+  "kpi_before": {
+    "ck": "2625046000.000",
+    "ck_nhan": "2622746000.00",
+    "ck_lech": "2300000.000"
+  },
+  "kpi_after": {
+    "ck": "2625046000.000",
+    "ck_nhan": "2625046000.00",
+    "ck_lech": "0.000"
+  },
+  "note": "Only verified bank document codes and the two flow BillCode projections updated; source money and immutable receipts unchanged."
+}

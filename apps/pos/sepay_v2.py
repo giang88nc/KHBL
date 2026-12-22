@@ -48,17 +48,18 @@ def _v1_ma(description):
     return '', ''
 
 
-def _v1_trang_thai(raw, huong, mo_ta=''):
+def _v1_trang_thai(raw, huong, mo_ta='', ngay=None):
     if huong == 'out':
         return 'ignored', 'Tiền ra'
     if huong != 'in':
         return 'unmatched', 'Không rõ chiều tiền (thiếu transferType)'
     code = raw.upper()
-    if not code:
+    if not code and ngay is not None:
         # 29/09/2026: mã KIỂU MỚI (12 số trần · KHBL+10 · 14 số cầm đồ) không có "+ 6 số" nên luật V1 không bắt được —
         # hỏi bộ nhận diện chung để cột match_status không còn báo "Chưa xác định?" sai cho gần hết tiền vào.
         from . import ma_chung_tu_ck as MC
-        ds = MC.nhan_dien(mo_ta, MC.IN)
+        # Cùng ngày với ma_chung_tu, kể cả khi SePay gửi lại sau nửa đêm.
+        ds = MC.nhan_dien(mo_ta, MC.IN, ngay)
         if len(ds) == 1:
             return 'matched', ds[0].ten
         if len(ds) > 1:
@@ -100,11 +101,13 @@ def dong_tu_sepay(data):
     huong = huong if huong in ('in', 'out') else 'unknown'      # 29/09/2026: thiếu/lạ KHÔNG còn mặc định là tiền vào
     mo_ta = data.get('content') or ''
     raw, norm = _v1_ma(mo_ta)
-    st, msg = _v1_trang_thai(raw, huong, mo_ta)
+    gio = _gio(data.get('transactionDate'))
+    ngay = dt.date.fromisoformat(gio[:10]) if gio else None
+    st, msg = _v1_trang_thai(raw, huong, mo_ta, ngay)
     return dict(provider=PROVIDER, ref_code=ref, bank_number=data.get('accountNumber'), bank_name=data.get('gateway'),
                 acc_name=None, trans_amount=_tien(data.get('transferAmount')), balance_after=_tien(data.get('accumulated')),
                 description=mo_ta, full_code=f'{raw}{norm}', bill_code_raw=raw, bill_code_norm=norm,
-                transaction_time=_gio(data.get('transactionDate')), direction=huong, match_status=st, match_message=msg,
+                transaction_time=gio, direction=huong, match_status=st, match_message=msg,
                 raw_payload=json.dumps(data, ensure_ascii=False, default=str))
 
 

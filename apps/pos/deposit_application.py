@@ -2,6 +2,56 @@
 from decimal import Decimal
 
 
+class LockedDeposit(ValueError):
+    """Phiếu có bằng chứng đã sử dụng, không thử lại cập nhật tự động."""
+
+
+def locked_status(header, progress, linked, *, plan=None):
+    """Khóa cả phiếu đã dùng không có HĐ và phiếu chỉ vừa liên kết HĐ nháp."""
+    return bool(linked or progress in ('delivered', 'applied') or (plan or {}).get('application_status')=='applied' or
+                str(header.get('Status') or '').strip() == 'C')
+
+
+def is_locked(f, state=None):
+    return locked_status(f.get('h') or {}, getattr(state, 'fulfilment', ''),
+                         f.get('links') or f.get('changes') or f.get('applied'),
+                         plan=getattr(state,'payment_plan',None))
+
+
+def lock_reason(f, state=None):
+    if not is_locked(f, state):
+        return ''
+    if f.get('links') or f.get('changes') or f.get('applied'):
+        return 'Phiếu đã liên kết HĐ PMV; chỉ xem, không cập nhật thêm.'
+    return 'Phiếu đã hoàn thành, chỉ xem, không cập nhật thêm.'
+
+
+def assert_unlinked(c, pk, *, header=None, state=None):
+    """Kiểm tra mới tại nguồn trước thao tác ghi, kể cả thao tác chỉ lưu trên web."""
+    if header is None:
+        from .deposits import header as read_header
+        header = read_header(c, pk)
+        if not header:
+            raise ValueError('Phiếu không còn tồn tại.')
+    if state is None:
+        from .deposit_models import DepositOrderState
+        state = DepositOrderState.objects.filter(target=c.target, trn_id=pk).only('fulfilment','payment_plan').first()
+    links = c.query('SELECT TrnID FROM TRN_RT_BUYSELL_DatCoc WHERE DatCocID=? '
+                    'UNION ALL SELECT TrnID FROM TRN_RT_CHANGE_DatCoc WHERE DatCocID=?',
+                    (pk, pk))
+    message = lock_reason({'h': header, 'links': links}, state)
+    if message:
+        raise LockedDeposit(message)
+
+
+def missing_details(target, pk, bank, state):
+    """Chỉ phiếu tiền mặt cũ vốn không có món mới được cấn khi chi tiết trống."""
+    from .deposit_models import DepositEvent
+    from .deposit_operations import signature
+    return bool(bank or (state and (state.items or state.item_signature and state.item_signature != signature([])))
+                or DepositEvent.objects.filter(target=target,trn_id=pk,action='create').exists())
+
+
 def reason(f, cust_id, invoice_id='', invoice_status='W'):
     if f['h']['CustID'] != cust_id:
         return 'Phiếu thuộc khách khác.'
@@ -9,11 +59,13 @@ def reason(f, cust_id, invoice_id='', invoice_status='W'):
         return 'Phiếu đã liên kết hóa đơn đổi.'
     if any(x['TrnID'] != invoice_id for x in f['links']) or len(f['links']) > 1:
         return 'Phiếu đã liên kết hóa đơn khác.'
+    if invoice_status == 'C' and (not invoice_id or len(f['links']) != 1):
+        return 'Chưa xác minh liên kết cọc của hóa đơn đã chốt.'
     status = (f['h'].get('Status') or '').strip()
     expected = 'C' if invoice_id and invoice_status == 'C' else 'P'
     if f['amount'] <= 0 or f['cash'] < 0 or f['bank'] < 0:
         return 'Số tiền cọc không hợp lệ.'
-    if not f.get('settlement_valid', f['valid']) or status != expected:
+    if not f.get('settlement_valid', f.get('valid')) or status != expected:
         if not f['tx'] and (f['cash'] or f['bank']):
             return 'Cọc cũ chưa có chứng từ quỹ; cần đối soát nguồn tiền, không thu lại tự động.'
         if not f['tx'] and status == 'W':
@@ -22,36 +74,98 @@ def reason(f, cust_id, invoice_id='', invoice_status='W'):
     return ''
 
 
+def _validate_receipt(c, pk, f, state, cust_id, invoice_id, invoice_status):
+    """Quy tắc dùng chung cho danh sách trên màn bán và thao tác áp dụng."""
+    from .deposit_money import bank_payment_pending
+    from .deposit_models import DepositMoneyOperation
+    from .deposit_orders import is_mobile_order
+    error = reason(f, cust_id, invoice_id, invoice_status)
+    if not error and DepositMoneyOperation.objects.filter(target=c.target, trn_id=pk,
+            kind__in=['receive', 'refund', 'bank_reconcile'], status__in=['queued', 'running', 'uncertain']).exists():
+        error = 'Phiếu còn thao tác thu/hoàn chưa xác định kết quả.'
+    if not error and not (invoice_id and invoice_status=='C'):
+        progress=state.fulfilment if state else ''
+        if not progress or (is_mobile_order(f['h']) and state.status!=f['h']['Status']):
+            progress={'R':'ready','C':'delivered','D':'cancelled'}.get(f['h']['Status'],'')
+        if progress=='cancelled': error='Phiếu đã hủy đặt hàng.'
+        elif locked_status(f['h'],getattr(state,'fulfilment',''),False,plan=getattr(state,'payment_plan',None)):
+            error='Phiếu Hoàn thành đã sử dụng; không áp dụng lại.'
+        elif progress!='ready':
+            error='Chỉ áp dụng phiếu Sẵn sàng. Cập nhật tiến độ phiếu trước khi áp dụng.'
+        elif not f['links'] and bank_payment_pending(state, f['bank'], direct_valid=f.get('direct_valid',False)):
+            error='Khoản chuyển khoản chưa đối soát đủ, chưa thể áp dụng.'
+    if error:
+        raise ValueError('Phiếu cọc ' + pk + ': ' + error)
+
+
+def _details(c, ids):
+    from .deposit_orders import item_info
+    details = {pk: [] for pk in ids}
+    if details:
+        raw = c.query('SELECT TrnID,ProductDesc,GoldCode,SL,Size,Notes '
+                      'FROM TRN_DATCOC_DT WITH (NOLOCK) WHERE TrnID IN ('
+                      + ','.join('?' for _ in details) + ') ORDER BY TrnID,TrnDTID', tuple(details))
+        for item in raw:
+            details[item['TrnID']].append(item_info(item))
+    return details
+
+
+def _validate_details(c, pk, f, state, items):
+    from .deposit_operations import signature
+    if state and state.item_signature and state.item_signature != signature(items):
+        raise ValueError(f'Phiếu cọc {pk}: Chi tiết món đã đổi. Xác nhận lại tiến độ.')
+    if not items and missing_details(c.target,pk,f['bank'],state):
+        raise ValueError(f'Phiếu cọc {pk}: Thiếu chi tiết món. Kiểm tra lại trước khi áp dụng.')
+
+
+def for_display(c, rows, cust_id, invoice_id):
+    """Chỉ phục vụ màn hình. Đọc chung chi tiết, trạng thái và kho của các phiếu."""
+    from .deposit_models import DepositOrderState
+    from .deposit_money import financial
+    from .deposit_review import assert_available, read_stock, stock_codes
+    ids = [r['TrnID'] for r in rows]
+    details = _details(c,ids)
+    products = read_stock(c,stock_codes(item for items in details.values() for item in items))
+    states = {s.trn_id:s for s in DepositOrderState.objects.filter(target=c.target,trn_id__in=ids)}
+    for row in rows:
+        pk=row['TrnID']
+        state=states.get(pk)
+        try:
+            f=financial(c,pk,header=row)
+            _validate_receipt(c,pk,f,state,cust_id,invoice_id,'W')
+            if not f['links']:
+                _validate_details(c,pk,f,state,details[pk])
+                assert_available(c,details[pk],products=products)
+            error=''
+        except ValueError as exc:
+            error=str(exc).split(': ',1)[-1]
+        yield row, details[pk], error
+
+
 def check(c, ids, cust_id, invoice_id='', amount=None, invoice_status='W'):
     from .deposit_money import financial
-    from .deposit_models import DepositOrderState, DepositMoneyOperation
+    from .deposit_models import DepositOrderState
     ids = list(ids)
     if len(ids) != len(set(ids)):
         raise ValueError('Danh sách phiếu cọc bị trùng.')
     states = {s.trn_id:s for s in DepositOrderState.objects.filter(target=c.target, trn_id__in=ids)}
     funds = []
+    new_receipts = {}
     for pk in ids:
         f = financial(c, pk)
-        error = reason(f, cust_id, invoice_id, invoice_status)
-        if not error and DepositMoneyOperation.objects.filter(target=c.target, trn_id=pk,
-                kind__in=['receive', 'refund', 'bank_reconcile'], status__in=['queued', 'running', 'uncertain']).exists():
-            error = 'Phiếu còn thao tác thu/hoàn chưa xác định kết quả.'
-        # Re-reading an already completed invoice must remain idempotent. New
-        # applications (including a draft's linked deposits) require staff readiness.
-        if not error and not (invoice_id and invoice_status=='C'):
-            from .deposit_orders import is_mobile_order
-            state=states.get(pk)
-            progress=state.fulfilment if state else ''
-            if not progress or (is_mobile_order(f['h']) and state.status!=f['h']['Status']):
-                progress={'R':'ready','C':'delivered','D':'cancelled'}.get(f['h']['Status'],'')
-            if progress=='cancelled': error='Phiếu đã hủy đặt hàng.'
-            elif progress not in ('ready','delivered'):
-                error='Chỉ áp dụng phiếu Hàng sẵn sàng hoặc Hoàn thành - đặt. Cập nhật tiến độ phiếu trước khi áp dụng.'
-        if error:
-            raise ValueError('Phiếu cọc ' + pk + ': ' + error)
+        _validate_receipt(c,pk,f,states.get(pk),cust_id,invoice_id,invoice_status)
+        if not f['links']:
+            new_receipts[pk]=f
         funds.append(f)
     if amount is not None and sum((f['amount'] for f in funds), Decimal(0)) != Decimal(amount or 0):
         raise ValueError('Tiền cọc hóa đơn phải khớp tổng phiếu cọc đã chọn/liên kết.')
+    if new_receipts:
+        # Khi đọc lại hóa đơn đã chốt, hàng chuyển S là hợp lệ.
+        from .deposit_review import assert_available
+        details = _details(c,new_receipts)
+        for pk, items in details.items():
+            _validate_details(c,pk,new_receipts[pk],states.get(pk),items)
+        assert_available(c, [item for items in details.values() for item in items])
     return funds
 
 
@@ -133,14 +247,15 @@ def reconcile(c, op):
     if len(f['links'])==1 and f['links'][0]['TrnID']==op.invoice_id and f['links'][0]['Status']=='W':
         status,message='linked','Đã liên kết hóa đơn lưu tạm; chưa sử dụng tiền cọc.'
     elif not f['links'] and not f['changes']:
-        inv=c.query("SELECT Status,TienCoc FROM TRN_RT_BUYSELL WITH (NOLOCK) WHERE TrnID=?",(op.invoice_id,))
-        tx=c.query('SELECT TillTxnID FROM T_TILL_TXN WITH (NOLOCK) WHERE TrnRefID=?',(op.invoice_id,))
-        if f['h']['Status'] in ('W','R','P') and not tx and (not inv or inv[0]['Status']=='W' and not inv[0]['TienCoc']):
+        from .deposit_completion import confirmed_release
+        if f['h']['Status'] in ('W','R','P') and confirmed_release(c,op.invoice_id):
             status,message='cancelled','Đối soát: liên kết không còn, hóa đơn chưa ghi quỹ; cọc chưa được sử dụng.'
         else:
-            status,message='uncertain','Liên kết không còn nhưng hóa đơn có dấu vết tiền; cần đối soát, không ghi lại.'
+            status,message='uncertain','Không đủ bằng chứng gỡ cọc hoặc xóa hóa đơn. Cần đối soát.'
     else:
         status,message='uncertain','Chứng từ PMV chưa khớp; cần đối soát, không ghi lại.'
+    if op.status=='done' and status!='cancelled':
+        return op
     if op.status!=status:
         op.evidence['reconciled']=safe_data({'time':timezone.now(),'h':f['h'],'links':f['links'],'tx':f['tx']})
         op.status=status;op.message=message
@@ -148,7 +263,7 @@ def reconcile(c, op):
         op.save();log_event(op)
     if status=='cancelled':
         from .deposit_completion import after_detach
-        after_detach(c,[op.trn_id],op.username)
+        after_detach(c,[op.trn_id],op.username,invoice_id=op.invoice_id)
     return op
 
 
@@ -199,12 +314,9 @@ def release(c, invoice_id, user, expected):
         if after['ids'] or Decimal(after['invoice']['TienCoc']) != 0:
             raise ValueError('Chưa xác minh xong tiền cọc hóa đơn sau phục hồi.')
         from .deposit_completion import after_detach
-        after_detach(c,before['ids'],user.username)
+        after_detach(c,before['ids'],user.username,invoice_id=invoice_id)
         op.evidence['after'] = after
         with transaction.atomic():
-            Operation.objects.filter(target=c.target,invoice_id=invoice_id,kind='apply').update(
-                status='cancelled',active_key=None,bank_key=None,completed_at=timezone.now(),
-                message='Đã gỡ liên kết khỏi hóa đơn nháp; không thu hoặc hoàn tiền.')
             op.status='done'; op.active_key=None; op.completed_at=timezone.now()
             op.message='Đã gỡ cọc và tính lại tiền khách trả trên hóa đơn lưu tạm.'; op.save()
             for pk in before['ids']:

@@ -1,0 +1,11 @@
+{% extends 'partials/modal_shell.html' %}
+{% block modal_title %}Kiểm hàng · Phiếu đặt{% endblock %}
+{% block modal_style %}width:min(1000px,96vw);max-width:1000px{% endblock %}
+{% block modal_body %}<div class="dc-popup dc-stock-check" data-dc-stock-check>
+{% include 'pos/_dat_coc_samples_inventory.html' with checking=True %}
+<form data-dc-check-form data-can-check="{% if can_check %}1{% else %}0{% endif %}" data-restore-url="{% url 'pos:dat_coc_stock_check_restore' %}" data-update-url="{% url 'pos:dat_coc_stock_check_update' %}">{% csrf_token %}<label>Mã phiếu<input name="code" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Quét mã phiếu hoặc nhập rồi Enter" aria-label="Mã phiếu kiểm hàng" autofocus></label><button type="submit" class="dc-btn dc-btn--primary"{% if not can_check %} disabled{% endif %}>Kiểm phiếu</button><b data-dc-check-count>0 phiếu · 0/0 mã KK đã kiểm</b><span data-dc-check-pending role="status"></span></form>
+<p class="dc-stock-stats-note">Quét mã phiếu rồi nhấn Enter. Món đặt chưa có mã chỉ ghi nhận đã quét phiếu.</p>
+<p data-dc-check-feedback role="status" aria-live="polite"></p>
+<div class="dc-check-scroll"><table class="dc-table"><thead><tr><th>Mã SP / sản phẩm</th><th>Vàng / Size</th><th>Đã kiểm</th><th>Phiếu / khách</th><th></th></tr></thead><tbody data-dc-check-rows><tr data-dc-check-empty><td colspan="5" class="dc-empty">Quét mã phiếu để bắt đầu.</td></tr></tbody></table></div>
+</div>{% endblock %}
+{% block modal_foot %}<button type="button" class="dc-btn" data-dc-check-clear disabled>Clear All</button><button class="dc-btn" type="button" onclick="closeKhblModal()">Đóng</button>{% endblock %}

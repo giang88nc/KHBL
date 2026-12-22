@@ -47,10 +47,20 @@ class StandaloneQrTests(TestCase):
             self.assertEqual(Q.reconcile(qr.pk)['status'],'success');read.assert_not_called()
         self.assertEqual(MoneyFlowBankReceipt.objects.filter(payment=qr).count(),2)
         self.assertEqual(MoneyFlow.objects.count(),0)
+    def test_pending_does_not_confirm_standalone_or_claim_another_transfer(self):
+        qr=self.make()
+        MoneyFlowBankReceipt.objects.create(payment=qr,notification_id=1,bank_identity='held',amount=1000,status='pending')
+        with patch.object(Q.P,'query') as read:
+            result=Q.reconcile(qr.pk)
+            self.assertEqual((result['status'],result['received']),('pending','0'))
+            read.assert_not_called()
+        qr.refresh_from_db()
+        self.assertEqual(qr.status,'ready')
     def test_wrong_account_direction_ambiguous_used_or_overpayment(self):
         qr=self.make();base=self.receipt(qr,1)
+        hd=timezone.localtime(qr.created_at).strftime('%y%m%d')+'000001'
         for delta in [{'bank_number':'other'},{'direction':'out'},{'bank_name':'VCB'},
-                      {'description':qr.transfer_content+' 260919000001'},{'is_check':1}]:
+                      {'description':qr.transfer_content+' '+hd},{'is_check':1}]:
             with patch.object(Q.P,'query',return_value=[{**base,**delta}]):
                 self.assertEqual(Q.reconcile(qr.pk)['status'],'waiting')
         with patch.object(Q.P,'query',return_value=[{**base,'trans_amount':1001}]):

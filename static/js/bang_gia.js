@@ -15,10 +15,10 @@
       const label = button.querySelector('[data-sync-label]');
       if (resolvedState === 'synced') {
         icon.textContent = '✓'; label.textContent = `${source} ĐÃ KHỚP`;
-        button.title = `${source} đã khớp. Bấm để xem trạng thái đồng bộ.`;
+        button.title = detail?.textContent?.trim() || `${source} đã khớp. Bấm để xem trạng thái đồng bộ.`;
       } else if (resolvedState === 'mismatch') {
         icon.textContent = '×'; label.textContent = `${source} LỆCH${count ? ` ${count}` : ''}`;
-        button.title = `${source} có giá chênh lệch. Bấm để xem và duyệt đồng bộ.`;
+        button.title = detail?.textContent?.trim() || `${source} có giá chênh lệch. Bấm để xem và duyệt đồng bộ.`;
       } else if (resolvedState === 'checking') {
         icon.textContent = '…'; label.textContent = `KIỂM TRA ${source}`;
       } else {
@@ -51,17 +51,24 @@
     row.querySelector('[data-spread]').textContent = Number.isFinite(buy) && Number.isFinite(sell) ? format(sell - buy) : '—';
   };
   const statusLine = document.getElementById('gia-edit-status');
-  const rowValue = row => JSON.stringify([...row.querySelectorAll('input:not([type="hidden"]),select')].map(f => f.type === 'checkbox' ? f.checked : f.value));
+  const rowValue = row => JSON.stringify([...row.querySelectorAll('input:not([type="hidden"]),select')].map(f => {
+    if(f.type==='checkbox')return f.checked;
+    if(f.dataset.amount){const value=amount(f.value);return Number.isFinite(value)?String(value):f.value.trim();}
+    return f.value;
+  }));
   const baseline = new Map(rows.map(row => [row, rowValue(row)]));
-  const refreshDirty = () => {
+  let saving = false;
+  const refreshDirty = (updateStatus=true) => {
     let count = 0;
     rows.forEach(row => {
       const dirty = rowValue(row) !== baseline.get(row);
       row.classList.toggle('is-dirty', dirty);
       row.querySelector('.pg-gia__row-state').textContent = dirty ? 'Chưa lưu' : 'Đã lưu';
+      row.querySelector('.pg-gia__save-row').disabled=saving||!dirty;
       if (dirty) count++;
     });
-    statusLine.textContent = count ? `${count} loại có thay đổi chưa lưu` : 'Giá đã lưu được sử dụng cho các phép tính mới.';
+    document.getElementById('gia-submit').disabled=saving||count===0;
+    if(updateStatus)statusLine.textContent = count ? `${count} loại có thay đổi chưa lưu` : 'Giá đã lưu được sử dụng cho các phép tính mới.';
     return count;
   };
   const toast = (text, error = false) => {
@@ -72,22 +79,38 @@
     item.addEventListener('click', () => item.remove());
     setTimeout(() => item.remove(), error ? 15000 : 5000);
   };
-  rows.forEach(updateSpread);
-  form.addEventListener('input', event => {
-    refreshDirty();
-    const row = event.target.closest('[data-price-row]');
-    if (row) updateSpread(row);
+  const autoFormat=field=>{
+    const raw=field.value,plain=raw.replace(/[.,\s]/g,'');
+    if(!/^\d+$/.test(plain))return;
+    const start=field.selectionStart??raw.length,end=field.selectionEnd??start;
+    const before=raw.slice(0,start).replace(/\D/g,'').length,through=raw.slice(0,end).replace(/\D/g,'').length;
+    field.value=format(Number(plain));
+    const locate=count=>{if(count<=0)return 0;let seen=0;for(let i=0;i<field.value.length;i++){if(/\d/.test(field.value[i])&&++seen===count)return i+1;}return field.value.length;};
+    field.setSelectionRange(locate(before),locate(through));
+  };
+  form.querySelectorAll('[data-amount]').forEach(field=>{
+    field.addEventListener('beforeinput',event=>{
+      if(field.selectionStart!==field.selectionEnd)return;
+      const pos=field.selectionStart,back=event.inputType==='deleteContentBackward',forward=event.inputType==='deleteContentForward';
+      if(!back&&!forward)return;let index=back?pos-1:pos;
+      if(field.value[index]!=='.')return;
+      index+=back?-1:1;if(!/\d/.test(field.value[index]||''))return;
+      event.preventDefault();field.setRangeText('',index,index+1,'start');field.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    field.addEventListener('blur',()=>{autoFormat(field);refreshDirty();});
   });
-  form.querySelectorAll('[data-amount]').forEach(field => field.addEventListener('blur', () => {
-    const value = amount(field.value);
-    if (Number.isFinite(value)) field.value = format(value);
+  rows.forEach(updateSpread);refreshDirty();
+  form.addEventListener('input',event=>{
+    if(event.target.matches('[data-amount]'))autoFormat(event.target);
+    const row=event.target.closest('[data-price-row]');if(row)updateSpread(row);
     refreshDirty();
-  }));
-  let saving = false;
+  });
+  form.addEventListener('change',()=>refreshDirty());
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || !refreshDirty()) return;
     const selected = event.submitter?.closest('[data-price-row]');
+    if(selected&&!selected.classList.contains('is-dirty'))return;
     const targets = selected ? [selected] : rows;
     for (const row of targets) {
       for (const field of row.querySelectorAll('input,select')) if (!field.reportValidity()) return;
@@ -98,7 +121,7 @@
     const controls = [...form.querySelectorAll('input,select,button')];
     const wasDisabled = controls.map(f => f.disabled);
     controls.forEach(f => f.disabled = true);
-    statusLine.textContent = 'Đang lưu giá…';
+    statusLine.textContent = 'Đang lưu MySQL và đồng bộ KK…';
     targets.forEach(row => row.classList.add('is-saving'));
     try {
       const response = await fetch(form.action, {method: 'POST', body: data, headers: {'Accept': 'application/json'}});
@@ -125,21 +148,36 @@
         baseline.set(row, rowValue(row)); updateSpread(row);
         row.classList.add('is-saved'); setTimeout(() => row.classList.remove('is-saved'), 1800);
       });
-      refreshDirty(); toast(result.message);
+      refreshDirty(); toast(result.message, result.sync_status !== 'synced');
+      let syncResult = document.getElementById('gia-save-result');
+      if (!syncResult) {
+        syncResult = document.createElement('div');
+        syncResult.id = 'gia-save-result'; syncResult.className = 'pg-gia__result';
+        form.before(syncResult);
+      }
+      syncResult.replaceChildren();
+      syncResult.hidden = result.sync_status === 'synced';
+      if (!syncResult.hidden) {
+        syncResult.setAttribute('role', 'alert');
+        const message = document.createElement('span'); message.textContent = result.message;
+        syncResult.append(message);
+        if (result.retry_url) {
+          const retry = document.createElement('form'); retry.method = 'post'; retry.action = result.retry_url;
+          const csrf = form.querySelector('[name="csrfmiddlewaretoken"]').cloneNode();
+          csrf.disabled = false; retry.append(csrf);
+          const button = document.createElement('button'); button.type = 'submit';
+          button.className = 'khbl-btn'; button.textContent = 'Thử đồng bộ KK lại';
+          retry.append(button); syncResult.append(retry);
+        }
+      }
       window.dispatchEvent(new Event('gia:saved'));
-      // Chỉ tải lại lịch sử; giữ nguyên các ô khác đang soạn.
-      fetch(location.href).then(r => r.text()).then(html => {
-        const history = new DOMParser().parseFromString(html, 'text/html').querySelector('.pg-gia__history');
-        const current = document.querySelector('.pg-gia__history');
-        if (history && current) { history.open = current.open; current.replaceWith(history); }
-      }).catch(() => {});
     } catch (error) {
       statusLine.textContent = 'Chưa xác nhận lưu. Dữ liệu đang nhập vẫn được giữ lại.';
       toast(error.message || 'Không nhận được kết quả lưu. Hãy kiểm tra kết nối.', true);
     } finally {
       controls.forEach((f, i) => f.disabled = wasDisabled[i]);
       targets.forEach(row => row.classList.remove('is-saving'));
-      saving = false;
+      saving = false;refreshDirty(false);
     }
   });
   window.addEventListener('beforeunload', event => {

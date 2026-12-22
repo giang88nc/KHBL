@@ -9,8 +9,11 @@ from apps.pos import ma_chung_tu_ck as MC
 NGAY = dt.date(2026, 9, 21)
 
 
-def loai_ma(mo_ta, huong='in'):
-    return [(x.loai, x.ma) for x in MC.nhan_dien(mo_ta, huong)]
+def loai_ma(mo_ta, huong='in', *, ngay=None):
+    # Các mẫu IN có ngày ngân hàng cố định. OUT không ngày trả riêng số thứ tự.
+    if huong == 'in' and ngay is None:
+        ngay = NGAY
+    return [(x.loai, x.ma) for x in MC.nhan_dien(mo_ta, huong, ngay)]
 
 
 class NhanDienInTests(SimpleTestCase):
@@ -37,8 +40,9 @@ class NhanDienInTests(SimpleTestCase):
         self.assertEqual(loai_ma('THANH TOAN TIEN VANG 0234', 'in'), [])
 
     def test_mo_ho(self):
-        self.assertIsNone(MC.ma_duy_nhat('260921000001 va 260921000002'))
-        self.assertEqual(MC.ma_duy_nhat('260921000001').ma, '260921000001')
+        self.assertIsNone(MC.ma_duy_nhat('260921000001 va 260921000002', ngay=NGAY))
+        self.assertEqual(MC.ma_duy_nhat('260921000001', ngay=NGAY).ma, '260921000001')
+        self.assertEqual(MC.ma_duy_nhat('260921000001 va 260920000002', ngay=NGAY).ma, '260921000001')
 
 
 class NhanDienOutTests(SimpleTestCase):
@@ -72,7 +76,7 @@ class TraSoTests(TestCase):
 
     def test_hd_trong_ngay_phan_giai_ban_hay_coc(self):
         self._flow(service='DEPOSIT', source_type='gold_bill_deposit', source_id='TDC1', source_bill_code='26-09-21-000007')
-        ma = MC.ma_duy_nhat('ck 260921000007')
+        ma = MC.ma_duy_nhat('ck 260921000007', ngay=NGAY)
         self.assertEqual(MC.loai_that(ma, MC.tra_so(ma, NGAY)), 'Cọc')
         self.assertEqual(MC.tra_so(ma, NGAY + dt.timedelta(days=1)), [])                         # chỉ trong ngày
 
@@ -180,18 +184,24 @@ class SoDinhChuTests(SimpleTestCase):
     """Mã giao dịch ngân hàng/ví dính sau chữ (FT, ZP, MOMO, TRC…) KHÔNG phải mã chứng từ (thực đo 22/09/2026)."""
 
     def test_ft_zp_momo_khong_bi_nham(self):
-        self.assertEqual(loai_ma('260403000010 080618 FT26093852644649 GD 6093IBT1k1ZN7C23 030426-08:06:25'),
+        ngay = dt.date(2026, 4, 3)
+        self.assertEqual(loai_ma('260403000010 080618 FT26093852644649 GD 6093IBT1k1ZN7C23 030426-08:06:25', ngay=ngay),
                          [('HD', '260403000010')])                                       # FT… ngày 093 KHÔNG thành mã cầm đồ
-        self.assertEqual(loai_ma('ZP260930371614 260403000135 165942'), [('HD', '260403000135')])
+        self.assertEqual(loai_ma('ZP260930371614 260403000135 165942', ngay=ngay), [('HD', '260403000135')])
+        self.assertEqual(loai_ma('FT26090178206824 MOMO260921000002 ZP260921000003 CK260921000007'),
+                         [('HD', '260921000007')])
         self.assertEqual(loai_ma('MOMO133117572688MOMO GD 61'), [])
         self.assertEqual(loai_ma('2717 TRC260524000003 DAT'), [])
 
     def test_tien_to_khach_go_ck_hd_van_nhan(self):
-        self.assertEqual(loai_ma('CK260611000354 210022 GD'), [('HD', '260611000354')])
+        self.assertEqual(loai_ma('CK260611000354 210022 GD', ngay=dt.date(2026, 6, 11)), [('HD', '260611000354')])
         self.assertEqual(loai_ma('HD260921000232'), [('HD', '260921000232')])
 
-    def test_nam_vo_ly_khong_phai_chung_tu(self):
+    def test_ngay_ngan_hang_quyet_dinh_ma_duoc_nhan(self):
         from unittest.mock import patch
         with patch('django.utils.timezone.localdate', return_value=dt.date(2026, 9, 22)):
-            self.assertEqual(loai_ma('130125245197-01257397864-260521000125 180123'), [('HD', '260521000125')])
-            self.assertEqual(loai_ma('HD 250921000001'), [('HD', '250921000001')])      # năm trước vẫn nhận
+            self.assertEqual(loai_ma('130125245197-01257397864-260521000125 180123', ngay=dt.date(2026, 5, 21)),
+                             [('HD', '260521000125')])
+            self.assertEqual(loai_ma('HD 250921000001', ngay=dt.date(2025, 9, 21)), [('HD', '250921000001')])
+            self.assertEqual(MC.nhan_dien('HD 250921000001'), [])
+            self.assertEqual(MC.ma_duy_nhat('HD 260922000001').ma, '260922000001')

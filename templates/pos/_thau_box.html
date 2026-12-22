@@ -33,6 +33,7 @@ công tắc GIÁ THÂU VÀO (mặc định) / GIÁ BÁN RA thay cho checkbox Đ�
       <label><span>TL HỘT</span>
         <input name="tl_hot" id="t-tlhot" class="khbl-input r" inputmode="decimal" placeholder="0">
         <i class="pg-doi-nhap__dv" data-dvtl>ly</i></label>
+      <label><span class="thau-hao-label">TL HAO <input type="checkbox" name="dirty_auto" id="t-dirty-auto" value="1" aria-label="Tự tính TL hao" title="Tự tính TL hao: 3 ly/chỉ (3%)"></span><input name="dirty" id="t-dirty" class="khbl-input r" inputmode="decimal" placeholder="0"><i class="pg-doi-nhap__dv" data-dvtl>ly</i></label>
       <label><span>TL VÀNG</span>
         <output id="t-tlvang" class="khbl-input r pg-ro">0</output></label>
       <label><span id="lb-t-gia">GIÁ THÂU VÀO</span>
@@ -57,7 +58,7 @@ công tắc GIÁ THÂU VÀO (mặc định) / GIÁ BÁN RA thay cho checkbox Đ�
     <table class="pg-tb pg-tb--gon">
       <thead><tr>
         <th class="w-stt">#</th><th>LOẠI VÀNG CŨ</th><th>GIÁ THEO</th>
-        <th class="r">TỔNG TL</th><th class="r">TL HỘT</th><th class="r">TL VÀNG</th>
+        <th class="r">TỔNG TL</th><th class="r">TL HỘT</th><th class="r">TL HAO</th><th class="r">TL VÀNG</th>
         <th class="r">GIÁ</th><th class="r">THÀNH TIỀN</th><th>PHIẾU</th><th class="w-x"></th>
       </tr></thead>
       <tbody>
@@ -68,6 +69,7 @@ công tắc GIÁ THÂU VÀO (mặc định) / GIÁ BÁN RA thay cho checkbox Đ�
           <td>{% if x.kieu == 'ban' %}<span class="pg-badge pg-badge--ngang">bán ra</span>{% else %}<span class="pg-badge pg-badge--thau">thâu vào</span>{% endif %}</td>
           <td class="r mono">{{ x.tong_tl|tl_chi:x.unit }}</td>
           <td class="r mono dim">{{ x.tl_hot|tl_chi:x.unit }}</td>
+          <td class="r mono dim">{{ x.dirty|default:'0'|tl_chi:x.unit }}</td>
           <td class="r mono">{{ x.tl_vang|tl_chi:x.unit }}</td>
           <td class="r mono">{{ x.gia|don_gia }}</td>
           <td class="r mono b">{{ x.tien|tien_tran }}</td>
@@ -78,7 +80,7 @@ công tắc GIÁ THÂU VÀO (mặc định) / GIÁ BÁN RA thay cho checkbox Đ�
           </td>
         </tr>
         {% empty %}
-        <tr class="pg-tb__trong"><td colspan="10">
+        <tr class="pg-tb__trong"><td colspan="11">
           <b>Chưa có dòng vàng nào</b><span>Chọn loại vàng cũ, nhập trọng lượng rồi ＋ THÊM — nhiều loại vàng đi chung 1 phiếu</span>
         </td></tr>
         {% endfor %}

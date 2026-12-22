@@ -1,0 +1,43 @@
+{% extends 'partials/modal_shell.html' %}{% load static pos_extras %}
+{% block modal_title %}Thống kê · {{ tab_name }}{% endblock %}
+{% block modal_head_extra %}{% if not error %}
+<form class="mo-stats-month" data-stats-month-form data-loaded-month="{{ stats_month }}" method="get" action="{% url 'pos:mobile_online_stats' %}" hx-get="{% url 'pos:mobile_online_stats' %}" hx-target="#modal-root" hx-swap="innerHTML" hx-push-url="false" hx-sync="this:replace" aria-label="Lọc tháng thống kê">
+  {% for field in stats_hidden_filters %}<input type="hidden" name="{{ field.name }}" value="{{ field.value }}">{% endfor %}
+  <button type="button" data-stats-month-value="{{ stats_previous_month }}" {% if not stats_previous_month %}disabled{% endif %} aria-label="Tháng trước" title="Tháng trước">‹</button>
+  <input type="month" name="month" value="{{ stats_month }}" min="0001-01" max="9999-12" pattern="[0-9]{4}-(0[1-9]|1[0-2])" required aria-label="Tháng thống kê" title="Chọn tháng thống kê" placeholder="YYYY-MM">
+  <button type="button" data-stats-month-value="{{ stats_next_month }}" {% if not stats_next_month %}disabled{% endif %} aria-label="Tháng sau" title="Tháng sau">›</button>
+</form>
+<button type="button" class="mo-excel-icon" data-stats-excel aria-label="Xuất Excel thống kê {{ tab_name }}" aria-expanded="false" title="Excel · tải về hoặc chia sẻ"><svg viewBox="0 0 24 24" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6ZM14 2v6h6M8 12l6 6M14 12l-6 6"/></svg></button>{% endif %}{% endblock %}
+{% block modal_body %}
+<link rel="stylesheet" href="{% static 'css/mobile_online.css' %}?v=20261016.2">
+{% if error %}<p class="mo-error" role="alert">{{ error }}</p>{% else %}
+<div class="mo-excel-actions" data-excel-actions hidden>
+  <a class="khbl-btn khbl-btn--outline" data-excel-download href="{% url 'pos:mobile_online_stats_excel' %}?{{ query }}" download hx-boost="false">⬇ Tải về máy</a>
+  <button type="button" class="khbl-btn khbl-btn--outline" data-excel-share disabled>↗ Chia sẻ</button>
+  <small data-excel-status role="status" aria-live="polite"></small>
+</div>
+<div class="mo-stat">
+  <p class="mo-error" data-month-error role="status" hidden></p>
+  <small class="mo-muted">Ngày giao dịch {{ d1_display }} – {{ d2_display }}{% if tab == 'hold' %} · Đang gửi{% endif %}</small>
+  <div class="mo-stat-head"><div><small>Số lượng SP/HĐ</small><b>{{ product_count|floatformat:'0' }} / {{ bill_count }}</b></div><div class="mo-stat-total"><small>Tổng tiền</small><b>{{ bill_total|tien_tran }}đ</b></div></div>
+  <h3>Loại vàng</h3>
+  <div class="mo-matrix-scroll"><table class="mo-matrix"><thead><tr><th>Loại</th><th>SL món</th><th>TL</th><th class="mo-money">TT bán</th></tr></thead><tbody>
+  {% for row in by_gold %}<tr><th>{{ row.name }}</th><td>{{ row.quantity|floatformat:'0' }}</td><td>{% if row.weight_chi %}{{ row.weight_chi|floatformat:'3' }} chỉ{% endif %}{% if row.weight_g %}{% if row.weight_chi %}<br>{% endif %}{{ row.weight_g|floatformat:'3' }} g{% endif %}{% if not row.weight_chi and not row.weight_g %}0{% endif %}</td><td class="mo-money">{{ row.amount|tien_tran }}đ</td></tr>{% endfor %}
+  </tbody></table></div>
+  <h3>Nhóm hàng</h3>
+  <div class="mo-matrix-scroll"><table class="mo-matrix"><thead><tr><th>Loại vàng</th><th>Tên nhóm</th><th>SL món</th><th>TL</th><th class="mo-money">TT bán</th></tr></thead><tbody>
+  {% for row in by_section %}<tr><td>{{ row.gold_name }}</td><th>{{ row.name }}</th><td>{{ row.quantity|floatformat:'0' }}</td><td>{% if row.weight_chi %}{{ row.weight_chi|floatformat:'3' }} chỉ{% endif %}{% if row.weight_g %}{% if row.weight_chi %}<br>{% endif %}{{ row.weight_g|floatformat:'3' }} g{% endif %}{% if not row.weight_chi and not row.weight_g %}0{% endif %}</td><td class="mo-money">{{ row.amount|tien_tran }}đ</td></tr>{% empty %}<tr><td colspan="5">Chưa có dòng hàng.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <h3>Khu vực · địa chỉ</h3>
+  <div class="mo-matrix-scroll"><table class="mo-matrix"><thead><tr><th>Khu vực</th><th>Địa chỉ</th><th>SL HĐ</th><th>SL SP</th><th class="mo-money">TT</th></tr></thead><tbody>
+  {% for row in by_area %}<tr><th>{{ row.region }}</th><td>{{ row.address2 }}</td><td>{{ row.bills }}</td><td>{{ row.quantity|floatformat:'0' }}</td><td class="mo-money">{{ row.amount|tien_tran }}đ</td></tr>{% empty %}<tr><td colspan="5">Chưa có hóa đơn.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <h3>Social</h3>
+  <div class="mo-matrix-scroll"><table class="mo-matrix"><thead><tr><th>Kênh</th><th>SL HĐ</th><th>SL SP</th><th class="mo-money">TT</th></tr></thead><tbody>
+  {% for row in by_social %}<tr><th>{{ row.name }}</th><td>{{ row.bills }}</td><td>{{ row.quantity|floatformat:'0' }}</td><td class="mo-money">{{ row.amount|tien_tran }}đ</td></tr>{% empty %}<tr><td colspan="4">Chưa có hóa đơn.</td></tr>{% endfor %}
+  </tbody></table></div>
+</div>
+{% endif %}
+<script src="{% static 'js/mobile_stats_export.js' %}?v=20261012.1"></script>
+<script src="{% static 'js/mobile_stats_month.js' %}?v=20261016.1"></script>
+{% endblock %}

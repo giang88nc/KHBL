@@ -1,5 +1,6 @@
 from apps.pmv import gateway
 from apps.pmv.models import PmvState, pmv_user_for_web_user
+from django.core import signing
 
 from . import services as S
 
@@ -17,6 +18,34 @@ def khbl(request):
         tiem = S.thong_tin_tiem()
     except Exception:
         tiem = {}
+    employee = request.session.get("mobile_employee") or {}
+    employee_id = employee.get("id")
+    if employee_id:
+        camera_identity = {
+            "key": "employee:" + str(employee_id),
+            "employee_id": employee_id,
+            "name": employee.get("full_name") or request.user.get_full_name() or "khach",
+        }
+    elif getattr(request, "user", None) and request.user.is_authenticated:
+        camera_identity = {
+            "key": "web:" + str(request.user.pk),
+            "employee_id": None,
+            "name": request.user.get_full_name() or request.user.get_username(),
+        }
+    else:
+        camera_identity = None
+    camera_module = next((module for prefix, module in (
+        ("/banle/khach-hang/", "KHACH_HANG"),
+        ("/banle/ban-hang/", "BAN_HANG"),
+        ("/banle/thau-vao/", "THAU_VAO"),
+        ("/banle/dat-coc/", "DAT_COC"),
+    ) if request.path.startswith(prefix)), "")
+    camera_gallery = None
+    if camera_module and getattr(request, "user", None) and request.user.is_authenticated:
+        camera_gallery = signing.dumps(
+            {"user_id": request.user.pk, "module": camera_module},
+            salt="camera-web-gallery",
+        )
     return {
         "pmv_user": pu,
         "tiem": tiem,
@@ -28,6 +57,8 @@ def khbl(request):
         "pmv_dich_mo_ta": gateway.mo_ta_dich(),
         "pmv_ghi_kk": gateway.duoc_ghi_kk(),
         "quyen_muc": quyen_muc(getattr(request, "user", None)),
+        "mobile_camera_owner": signing.dumps(camera_identity, salt="camera-owner") if camera_identity else "",
+        "mobile_camera_gallery": camera_gallery or "",
     }
 
 

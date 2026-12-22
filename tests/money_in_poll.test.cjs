@@ -11,11 +11,16 @@ async function run(state){
   vm.runInNewContext(code,{document,location:{pathname:'/banle/mobile/money-in/'},Number,Date,AbortController,FormData:class{},CustomEvent:class{},
     MutationObserver:class{observe(){} disconnect(){}},
     setTimeout:(fn,ms)=>{const t={fn,ms};timers.push(t);return t;},clearTimeout:t=>{t.cancelled=true;},
-    fetch:async()=>{calls++;return {status:200,json:async()=>({status:state,received:'1000'})};}});
+    fetch:async()=>{calls++;return {status:200,json:async()=>({status:state,received:'1000',message:'Đang đồng bộ chứng từ. Không chuyển lại tiền.'})};}});
   await new Promise(setImmediate);
-  return {form,timers,status,get calls(){return calls;},get refresh(){return refresh;}};
+  return {form,timers,status,small,get calls(){return calls;},get refresh(){return refresh;}};
 }
 (async()=>{
+  const held=await run('pending');
+  assert.match(held.small.textContent,/Không chuyển lại tiền/);
+  assert.doesNotMatch(held.status.textContent,/THÀNH CÔNG/);
+  assert.equal(held.refresh,0);
+  assert.ok(held.timers.some(t=>t.ms===1000));
   const pending=await run('waiting');
   assert.equal(pending.calls,1);
   const retry=pending.timers.find(t=>t.ms===1000);assert.ok(retry);
